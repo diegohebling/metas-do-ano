@@ -1,4 +1,5 @@
 import type { Goal } from './types';
+import type { Rates } from './currency';
 
 const TOKEN_KEY = 'metas-session';
 
@@ -30,6 +31,7 @@ export const api = {
       body: JSON.stringify({ credential }),
     }),
   listGoals: () => call<{ goals: Goal[] }>('/api/goals'),
+  rates: () => call<Rates>('/api/rates'),
   createGoal: (data: Partial<Goal>) =>
     call<{ goal: Goal }>('/api/goals', {
       method: 'POST',

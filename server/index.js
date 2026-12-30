@@ -140,6 +140,40 @@ const parseAmount = (v) => {
   return Number.isFinite(n) && n >= 0 ? n : null;
 };
 
+// Daily rates: NBP table A (same source as Bolso Claro), Frankfurter backup.
+let ratesCache = null;
+app.get('/api/rates', requireAuth, async (_req, res) => {
+  if (ratesCache && Date.now() - ratesCache.at < 15 * 60 * 1000) return res.json(ratesCache.data);
+  const finish = (data) => {
+    data.plnPerUnit = Object.fromEntries(Object.entries(data.rates).map(([c, r]) => [c, r ? 1 / r : null]));
+    ratesCache = { at: Date.now(), data };
+    res.json(data);
+  };
+  try {
+    const r = await fetch('https://api.nbp.pl/api/exchangerates/tables/A/?format=json');
+    const table = (await r.json())[0];
+    const mids = Object.fromEntries(table.rates.map((x) => [x.code, Number(x.mid)]));
+    const rates = { PLN: 1.0 };
+    for (const c of ['BRL', 'USD', 'EUR']) rates[c] = 1.0 / mids[c];
+    return finish({ base: 'PLN', rates, date: table.effectiveDate || null,
+      source: 'NBP (banco central da Polônia)', table: table.no || null,
+      fetchedAt: new Date().toISOString(), fallback: false });
+  } catch { /* fall through */ }
+  try {
+    const r = await fetch('https://api.frankfurter.dev/v1/latest?base=PLN&symbols=BRL,USD,EUR');
+    const payload = await r.json();
+    const rates = { PLN: 1.0 };
+    for (const c of ['BRL', 'USD', 'EUR']) rates[c] = Number(payload.rates[c]);
+    return finish({ base: 'PLN', rates, date: payload.date || null,
+      source: 'Frankfurter (BCE)', table: null,
+      fetchedAt: new Date().toISOString(), fallback: false });
+  } catch { /* fall through */ }
+  if (ratesCache) return res.json({ ...ratesCache.data, fallback: true });
+  return finish({ base: 'PLN', rates: { BRL: 1.37, USD: 0.24, EUR: 0.23, PLN: 1.0 },
+    date: null, source: 'aproximada (fonte indisponível)', table: null,
+    fetchedAt: new Date().toISOString(), fallback: true });
+});
+
 app.get('/api/goals', requireAuth, (_req, res) => {
   const goals = db.goals.map((g) => ({
     ...g,

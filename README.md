@@ -19,6 +19,13 @@ o progresso geral comparado ao ano já decorrido.
 - Per-goal remaining amount, amount saved vs. amount still to save, and pace
 - Monthly chart: realized × saved
 - Search, category filter and sorting (progress, title, saved)
+- **Currencies BRL / PLN / EUR / USD**: per-goal currency and a display-currency
+  switcher with automatic conversion at the **daily NBP rate** (Polish central
+  bank table A, Frankfurter/ECB backup), showing the quote, source and date;
+  conversion is display-only, stored amounts keep their original currency
+- **Interface in Portuguese, English, Polish and Russian**, preference saved
+- **Edit an existing goal** (title, category, year, target, amount to save,
+  currency, cadence) without losing its check-ins
 - **Secure Google sign-in** with an e-mail allowlist — the board stays locked
   for anyone else; sessions last 7 days
 - Visible technology section in the UI
@@ -64,6 +71,7 @@ SESSION_SECRET=<long-random-string> npm start   # serves API + built frontend
 | --- | --- | --- |
 | GET | `/api/auth/config` | Public Google Client ID for the login button |
 | POST | `/api/auth/google` | Verify Google ID token, return session token |
+| GET | `/api/rates` | Daily BRL/PLN/EUR/USD rates, NBP table A (auth, cached 15 min) |
 | GET | `/api/goals` | List goals with their check-ins (auth) |
 | POST | `/api/goals` | Create a goal (auth) |
 | PUT | `/api/goals/:id` | Update a goal (auth) |

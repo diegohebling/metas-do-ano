@@ -106,6 +106,89 @@ const parseAmount = (v) => {
   return Number.isFinite(n) && n >= 0 ? n : null;
 };
 
+// --- Daily exchange rates (same source as Bolso Claro) ---
+// Primary: NBP table A (official daily mid rates, PLN per foreign unit).
+// Backup: Frankfurter (ECB reference). Cached 15 min in memory and in KV
+// so the quote shown is the day's rate with its date and source.
+const RATE_CURRENCIES = ['BRL', 'USD', 'EUR'];
+const FALLBACK_RATES = { BRL: 1.37, USD: 0.24, EUR: 0.23, PLN: 1.0 };
+const RATES_CACHE_MS = 15 * 60 * 1000;
+let ratesMemory = null; // { at, data }
+
+const withPlnPerUnit = (data) => ({
+  ...data,
+  plnPerUnit: Object.fromEntries(
+    Object.entries(data.rates).map(([c, r]) => [c, r ? 1 / r : null]),
+  ),
+});
+
+async function fetchNbpRates() {
+  const r = await fetch('https://api.nbp.pl/api/exchangerates/tables/A/?format=json');
+  if (!r.ok) throw new Error(`NBP HTTP ${r.status}`);
+  const table = (await r.json())[0];
+  const mids = Object.fromEntries(table.rates.map((x) => [x.code, Number(x.mid)]));
+  const rates = { PLN: 1.0 };
+  for (const c of RATE_CURRENCIES) rates[c] = 1.0 / mids[c];
+  return withPlnPerUnit({
+    base: 'PLN',
+    rates,
+    date: table.effectiveDate || null,
+    source: 'NBP (banco central da Polônia)',
+    table: table.no || null,
+    fetchedAt: new Date().toISOString(),
+    fallback: false,
+  });
+}
+
+async function fetchFrankfurterRates() {
+  const r = await fetch(
+    `https://api.frankfurter.dev/v1/latest?base=PLN&symbols=${RATE_CURRENCIES.join(',')}`,
+  );
+  if (!r.ok) throw new Error(`Frankfurter HTTP ${r.status}`);
+  const payload = await r.json();
+  const rates = { PLN: 1.0 };
+  for (const c of RATE_CURRENCIES) rates[c] = Number(payload.rates[c]);
+  return withPlnPerUnit({
+    base: 'PLN',
+    rates,
+    date: payload.date || null,
+    source: 'Frankfurter (BCE)',
+    table: null,
+    fetchedAt: new Date().toISOString(),
+    fallback: false,
+  });
+}
+
+async function getRates(env) {
+  const now = Date.now();
+  if (ratesMemory && now - ratesMemory.at < RATES_CACHE_MS) return ratesMemory.data;
+  const cached = await env.METAS_KV.get('rates-cache', 'json').catch(() => null);
+  if (cached && now - cached.at < RATES_CACHE_MS) {
+    ratesMemory = cached;
+    return cached.data;
+  }
+  for (const fetchRates of [fetchNbpRates, fetchFrankfurterRates]) {
+    try {
+      const data = await fetchRates();
+      ratesMemory = { at: now, data };
+      await env.METAS_KV.put('rates-cache', JSON.stringify(ratesMemory)).catch(() => {});
+      return data;
+    } catch {
+      // try next source
+    }
+  }
+  if (cached) return { ...cached.data, fallback: true };
+  return withPlnPerUnit({
+    base: 'PLN',
+    rates: { ...FALLBACK_RATES },
+    date: null,
+    source: 'aproximada (fonte indisponível)',
+    table: null,
+    fetchedAt: new Date().toISOString(),
+    fallback: true,
+  });
+}
+
 async function api(request, env, url) {
   const path = url.pathname;
   const method = request.method;
@@ -141,6 +224,10 @@ async function api(request, env, url) {
     (request.headers.get('Authorization') || '').replace('Bearer ', ''),
   );
   if (!email) return json({ error: 'Acesso protegido' }, 401);
+
+  if (path === '/api/rates' && method === 'GET') {
+    return json(await getRates(env));
+  }
 
   const db = await loadDb(env);
   const body =
@@ -185,7 +272,9 @@ async function api(request, env, url) {
       unit: body.unit === 'value' ? 'value' : 'percent',
       unitLabel: body.unitLabel?.trim() || (body.unit === 'value' ? '' : '%'),
       estimatedCost,
-      currency: body.currency?.trim() || 'PLN',
+      currency: ['BRL', 'PLN', 'EUR', 'USD'].includes(body.currency?.trim()?.toUpperCase())
+        ? body.currency.trim().toUpperCase()
+        : 'PLN',
       cadence: body.cadence === 'weekly' ? 'weekly' : 'monthly',
       notes: body.notes?.trim() || '',
       createdAt: new Date().toISOString(),
