@@ -1,0 +1,209 @@
+// Metas do Ano - Node.js REST API (Express)
+//
+// Design notes
+// ------------
+// The API follows the same resource-oriented pattern used in Python/FastAPI
+// services: typed request/response shapes, one router per resource, explicit
+// validation at the boundary and SQL-shaped records (goals / checkins tables
+// with primary keys and a foreign key), persisted here in a JSON file so the
+// project runs anywhere with zero setup. Swapping the JSON store for SQLite
+// or Postgres only touches load()/save().
+//
+// Security
+// --------
+// Sign-in uses Google Identity Services. The browser sends the Google ID
+// token to POST /api/auth/google; the server verifies it with Google
+// (audience must equal GOOGLE_CLIENT_ID), checks the e-mail against the
+// ALLOWED_EMAILS allowlist and only then issues a signed, expiring session
+// token (HMAC-SHA256, 7 days). No client secret is needed or stored.
+
+import express from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_FILE = path.join(__dirname, '..', 'data.json');
+const PORT = Number(process.env.PORT || 3001);
+const GOOGLE_CLIENT_ID =
+  process.env.GOOGLE_CLIENT_ID ||
+  '32637085691-b7dvl4r2p68rnu710c9a26ukd4qlbhun.apps.googleusercontent.com';
+const ALLOWED_EMAILS = (process.env.ALLOWED_EMAILS ||
+  'hebling@gmail.com,diegoluizhebling1@gmail.com')
+  .split(',')
+  .map((e) => e.trim().toLowerCase())
+  .filter(Boolean);
+const SESSION_SECRET =
+  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+// ---------- persistence (SQL-shaped tables in a JSON file) ----------
+function load() {
+  try {
+    return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+  } catch {
+    return { goals: [], checkins: [] };
+  }
+}
+function save(db) {
+  fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2));
+}
+let db = load();
+const id = () => crypto.randomUUID();
+
+// ---------- session tokens ----------
+function signSession(email) {
+  const payload = Buffer.from(
+    JSON.stringify({ email, exp: Date.now() + SESSION_TTL_MS }),
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+function verifySession(token) {
+  if (!token || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  const expected = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+    return null;
+  }
+  const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
+  if (data.exp < Date.now()) return null;
+  if (!ALLOWED_EMAILS.includes(String(data.email).toLowerCase())) return null;
+  return data.email;
+}
+
+const app = express();
+app.use(express.json());
+
+function requireAuth(req, res, next) {
+  const email = verifySession((req.headers.authorization || '').replace('Bearer ', ''));
+  if (!email) return res.status(401).json({ error: 'Acesso protegido' });
+  req.email = email;
+  next();
+}
+
+// ---------- auth ----------
+app.get('/api/auth/config', (_req, res) => {
+  res.json({ googleClientId: GOOGLE_CLIENT_ID });
+});
+
+app.post('/api/auth/google', async (req, res) => {
+  const credential = req.body?.credential;
+  if (!credential) return res.status(400).json({ error: 'Missing credential' });
+  const r = await fetch(
+    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`,
+  );
+  if (!r.ok) return res.status(401).json({ error: 'Invalid Google token' });
+  const info = await r.json();
+  if (info.aud !== GOOGLE_CLIENT_ID) {
+    return res.status(401).json({ error: 'Wrong audience' });
+  }
+  const email = String(info.email || '').toLowerCase();
+  if (info.email_verified !== 'true' || !ALLOWED_EMAILS.includes(email)) {
+    return res.status(403).json({ error: 'E-mail não autorizado' });
+  }
+  res.json({ token: signSession(email), email, name: info.name || email });
+});
+
+// ---------- goals ----------
+const num = (v, fallback = 0) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+};
+
+app.get('/api/goals', requireAuth, (_req, res) => {
+  const goals = db.goals.map((g) => ({
+    ...g,
+    checkins: db.checkins
+      .filter((c) => c.goalId === g.id)
+      .sort((a, b) => a.date.localeCompare(b.date)),
+  }));
+  res.json({ goals });
+});
+
+app.post('/api/goals', requireAuth, (req, res) => {
+  const b = req.body || {};
+  if (!b.title?.trim()) return res.status(400).json({ error: 'Title required' });
+  const goal = {
+    id: id(),
+    title: b.title.trim(),
+    category: b.category?.trim() || 'Geral',
+    year: num(b.year, 2027),
+    target: num(b.target, 100),
+    unit: b.unit === 'value' ? 'value' : 'percent',
+    unitLabel: b.unitLabel?.trim() || (b.unit === 'value' ? '' : '%'),
+    estimatedCost: num(b.estimatedCost),
+    currency: b.currency?.trim() || 'PLN',
+    cadence: b.cadence === 'weekly' ? 'weekly' : 'monthly',
+    notes: b.notes?.trim() || '',
+    createdAt: new Date().toISOString(),
+  };
+  db.goals.push(goal);
+  save(db);
+  res.status(201).json({ goal });
+});
+
+app.put('/api/goals/:id', requireAuth, (req, res) => {
+  const goal = db.goals.find((g) => g.id === req.params.id);
+  if (!goal) return res.status(404).json({ error: 'Goal not found' });
+  const b = req.body || {};
+  for (const k of ['title', 'category', 'unitLabel', 'currency', 'notes']) {
+    if (typeof b[k] === 'string') goal[k] = b[k].trim();
+  }
+  for (const k of ['year', 'target', 'estimatedCost']) {
+    if (b[k] !== undefined) goal[k] = num(b[k], goal[k]);
+  }
+  if (b.unit === 'value' || b.unit === 'percent') goal.unit = b.unit;
+  if (b.cadence === 'weekly' || b.cadence === 'monthly') goal.cadence = b.cadence;
+  save(db);
+  res.json({ goal });
+});
+
+app.delete('/api/goals/:id', requireAuth, (req, res) => {
+  db.goals = db.goals.filter((g) => g.id !== req.params.id);
+  db.checkins = db.checkins.filter((c) => c.goalId !== req.params.id);
+  save(db);
+  res.json({ ok: true });
+});
+
+// ---------- check-ins ----------
+app.post('/api/goals/:id/checkins', requireAuth, (req, res) => {
+  const goal = db.goals.find((g) => g.id === req.params.id);
+  if (!goal) return res.status(404).json({ error: 'Goal not found' });
+  const b = req.body || {};
+  const checkin = {
+    id: id(),
+    goalId: goal.id,
+    date: b.date || new Date().toISOString().slice(0, 10),
+    realized: num(b.realized),
+    spent: num(b.spent),
+    note: b.note?.trim() || '',
+  };
+  db.checkins.push(checkin);
+  save(db);
+  res.status(201).json({ checkin });
+});
+
+app.delete('/api/checkins/:id', requireAuth, (req, res) => {
+  db.checkins = db.checkins.filter((c) => c.id !== req.params.id);
+  save(db);
+  res.json({ ok: true });
+});
+
+// ---------- static frontend (production build) ----------
+const dist = path.join(__dirname, '..', 'dist');
+if (fs.existsSync(dist)) {
+  app.use(express.static(dist));
+  app.get('*', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+}
+
+app.listen(PORT, () => {
+  console.log(`Metas do Ano API on http://localhost:${PORT}`);
+});
