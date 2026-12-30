@@ -245,6 +245,7 @@ async function api(request, env, url) {
         id: g.id,
         title: g.title,
         year: num(g.year, 2027),
+        measure: g.measure === 'percent' ? 'percent' : 'money',
         estimatedCost: parseAmount(g.estimatedCost) ?? 0,
         currency: g.currency || 'PLN',
         createdAt: g.createdAt,
@@ -263,16 +264,18 @@ async function api(request, env, url) {
 
   if (path === '/api/goals' && method === 'POST') {
     if (!body.title?.trim()) return json({ error: 'Title required' }, 400);
+    const measure = body.measure === 'percent' ? 'percent' : 'money';
     const estimatedCost =
       body.estimatedCost === undefined ? 0 : parseAmount(body.estimatedCost);
-    if (estimatedCost === null || estimatedCost <= 0) {
+    if (measure === 'money' && (estimatedCost === null || estimatedCost <= 0)) {
       return json({ error: 'Valor inválido: valor a guardar > 0' }, 400);
     }
     const goal = {
       id: crypto.randomUUID(),
       title: body.title.trim(),
       year: num(body.year, 2027),
-      estimatedCost,
+      measure,
+      estimatedCost: estimatedCost ?? 0,
       currency: ['BRL', 'PLN', 'EUR', 'USD'].includes(body.currency?.trim()?.toUpperCase())
         ? body.currency.trim().toUpperCase()
         : 'PLN',
@@ -291,12 +294,18 @@ async function api(request, env, url) {
       goal.title = body.title.trim();
     }
     if (body.year !== undefined) goal.year = num(body.year, goal.year);
+    if (body.measure === 'percent' || body.measure === 'money') {
+      goal.measure = body.measure;
+    }
     if (body.estimatedCost !== undefined) {
       const parsed = parseAmount(body.estimatedCost);
-      if (parsed === null || parsed <= 0) {
+      if (parsed === null || (goal.measure !== 'percent' && parsed <= 0)) {
         return json({ error: 'Valor inválido: valor a guardar > 0' }, 400);
       }
       goal.estimatedCost = parsed;
+    }
+    if (goal.measure !== 'percent' && !(parseAmount(goal.estimatedCost) > 0)) {
+      return json({ error: 'Valor inválido: valor a guardar > 0' }, 400);
     }
     if (['BRL', 'PLN', 'EUR', 'USD'].includes(body.currency?.trim()?.toUpperCase())) {
       goal.currency = body.currency.trim().toUpperCase();
@@ -305,6 +314,7 @@ async function api(request, env, url) {
     return json({
       goal: {
         id: goal.id, title: goal.title, year: num(goal.year, 2027),
+        measure: goal.measure === 'percent' ? 'percent' : 'money',
         estimatedCost: parseAmount(goal.estimatedCost) ?? 0,
         currency: goal.currency || 'PLN', createdAt: goal.createdAt,
       },
@@ -322,8 +332,8 @@ async function api(request, env, url) {
     const goal = db.goals.find((g) => g.id === checkinMatch[1]);
     if (!goal) return json({ error: 'Goal not found' }, 404);
     const spent = body.spent === undefined ? 0 : parseAmount(body.spent);
-    if (spent === null) {
-      return json({ error: 'Valor inválido: guardado >= 0' }, 400);
+    if (spent === null || (goal.measure === 'percent' && spent > 100)) {
+      return json({ error: 'Valor inválido: guardado >= 0 (avanço até 100%)' }, 400);
     }
     const checkin = {
       id: crypto.randomUUID(),

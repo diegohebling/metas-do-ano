@@ -1,21 +1,25 @@
-// Simplified goal model (Diego, 2026-12-30): a goal is just title,
-// year, amount to save and currency. The target is always 100% and
-// progress is simply saved / amount-to-save. Legacy records in KV may
-// still carry removed fields (category, target, unit, cadence, notes,
-// realized); the API strips them on read and nothing is deleted.
+// Goal model (Diego, 2026-12-30): title, year and how it is measured.
+// Money goals: amount to save + currency, check-ins are money saved,
+// progress = saved / amount-to-save. Percent goals (e.g. learning a
+// language): no amount/currency, check-ins are percentage points of
+// progress, summing toward 100%. Legacy records have no `measure`
+// and are money goals; removed legacy fields are stripped on read.
 
 export interface Checkin {
   id: string;
   goalId: string;
   date: string; // YYYY-MM-DD
-  spent: number; // amount saved ("guardado") in the period
+  spent: number; // money saved, or percentage points advanced
 }
+
+export type Measure = 'money' | 'percent';
 
 export interface Goal {
   id: string;
   title: string;
   year: number;
-  estimatedCost: number; // valor a guardar (savings target)
+  measure: Measure;
+  estimatedCost: number; // valor a guardar (money goals only)
   currency: string;
   createdAt: string;
   checkins: Checkin[];
@@ -25,11 +29,16 @@ export interface Goal {
 export const spentTotal = (g: Goal) =>
   g.checkins.reduce((sum, c) => sum + (Number(c.spent) || 0), 0);
 
-/** Progress: guardado / valor a guardar, capped at 100 (%). */
+export const isPercent = (g: Goal) => g.measure === 'percent';
+
+/** Progress capped at 100 (%): money = guardado / valor a guardar;
+ * percent = percentage points advanced, summed directly. */
 export const progressPct = (g: Goal) =>
-  Number(g.estimatedCost) > 0
-    ? Math.min(100, (spentTotal(g) / Number(g.estimatedCost)) * 100)
-    : 0;
+  isPercent(g)
+    ? Math.min(100, spentTotal(g))
+    : Number(g.estimatedCost) > 0
+      ? Math.min(100, (spentTotal(g) / Number(g.estimatedCost)) * 100)
+      : 0;
 
 export interface MonthBucket {
   year: number;
@@ -66,10 +75,14 @@ export function monthlyBuckets(goals: Goal[], now = new Date()): MonthBucket[] {
       const d = new Date(c.date + 'T12:00:00');
       const bucket = index.get(`${d.getFullYear()}-${d.getMonth()}`);
       if (!bucket) continue;
-      if (Number(g.estimatedCost) > 0) {
-        bucket.savedPp += ((Number(c.spent) || 0) / Number(g.estimatedCost)) * 100;
+      if (isPercent(g)) {
+        bucket.savedPp += Number(c.spent) || 0;
+      } else {
+        if (Number(g.estimatedCost) > 0) {
+          bucket.savedPp += ((Number(c.spent) || 0) / Number(g.estimatedCost)) * 100;
+        }
+        bucket.savedMoney += Number(c.spent) || 0;
       }
-      bucket.savedMoney += Number(c.spent) || 0;
     }
   }
   return buckets;

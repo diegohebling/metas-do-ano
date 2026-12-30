@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, getToken, setToken } from './api';
 import {
   type Goal,
+  type Measure,
+  isPercent,
   monthlyBuckets,
   progressPct,
   spentTotal,
@@ -109,6 +111,24 @@ function AmountInput({
   );
 }
 
+function MeasureSelect({ value, onChange, t }: {
+  value: Measure; onChange: (m: Measure) => void; t: Strings;
+}) {
+  return (
+    <div className="measure-select" role="group" aria-label={t.measureIn}>
+      <span>{t.measureIn}:</span>
+      <button type="button" className={value === 'money' ? 'active' : ''}
+        aria-pressed={value === 'money'} onClick={() => onChange('money')}>
+        {t.measureMoney}
+      </button>
+      <button type="button" className={value === 'percent' ? 'active' : ''}
+        aria-pressed={value === 'percent'} onClick={() => onChange('percent')}>
+        {t.measurePercent}
+      </button>
+    </div>
+  );
+}
+
 function GoogleLogin({ onLogin, t, lang, setLang }: { onLogin: (name: string) => void; t: Strings; lang: Lang; setLang: (l: Lang) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
@@ -172,13 +192,13 @@ function MonthlyChart({ goals, t }: { goals: Goal[]; t: Strings }) {
   const labels = t.months;
   return (
     <section className="card">
-      <h2>{t.chartTitle}</h2>
+      <h2>{t.chartTitle2}</h2>
       <div className="chart">
         {months.map((m) => (
           <div
             className="bar-col"
             key={`${m.year}-${m.month}`}
-            title={`${labels[m.month]}/${m.year}: ${t.saved} +${fmt(m.savedPp)}% (${fmt(m.savedMoney)})`}
+            title={`${labels[m.month]}/${m.year}: +${fmt(m.savedPp)}%`}
           >
             <div className="bars">
               <div className="bar spent" style={{ height: `${(m.savedPp / max) * 100}%` }} />
@@ -187,7 +207,7 @@ function MonthlyChart({ goals, t }: { goals: Goal[]; t: Strings }) {
           </div>
         ))}
       </div>
-      <p className="legend"><i className="dot spent" /> {t.saved}</p>
+      <p className="legend"><i className="dot spent" /> {t.progressLabel} (%)</p>
     </section>
   );
 }
@@ -201,8 +221,10 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
   const [inputReset, setInputReset] = useState(0);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(false);
+  const percent = isPercent(goal);
   const [editForm, setEditForm] = useState({
     title: goal.title, year: goal.year,
+    measure: (percent ? 'percent' : 'money') as Measure,
     estimatedCost: goal.estimatedCost as number | null,
     currency: isCurrency(goal.currency) ? goal.currency : 'PLN',
   });
@@ -248,7 +270,8 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
 
   const saveEdit = async () => {
     if (!editForm.title.trim() || !editValid ||
-        editForm.estimatedCost === null || editForm.estimatedCost <= 0 ||
+        (editForm.measure === 'money' &&
+          (editForm.estimatedCost === null || editForm.estimatedCost <= 0)) ||
         !Number.isInteger(editForm.year) || editForm.year < 2000 || editForm.year > 2100) {
       setError(t.checkValues);
       return;
@@ -259,8 +282,12 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
       await api.updateGoal(goal.id, {
         title: editForm.title,
         year: editForm.year,
-        estimatedCost: editForm.estimatedCost,
-        currency: editForm.currency,
+        measure: editForm.measure,
+        // Keep the stored amount when switching to percent, so
+        // switching back to money restores it.
+        ...(editForm.measure === 'money'
+          ? { estimatedCost: editForm.estimatedCost as number, currency: editForm.currency }
+          : {}),
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : t.checkinError);
@@ -287,31 +314,44 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
 
       <ul className="stats">
         <li>{t.pace}: <b>{pace}</b> ({t.yearElapsed} {fmt(elapsed)}%)</li>
-        <li>
-          {t.savedLabel}:{' '}
-          <b>{showMoney(spentSum)} / {showMoney(goal.estimatedCost)}</b>{' '}
-          ({fmt(pct)}% {t.ofGoal})
-          {converted && (
-            <small> · {t.original}: {formatMoneyWithCurrency(spentSum, goal.currency)} / {formatMoneyWithCurrency(goal.estimatedCost, goal.currency)}</small>
-          )}
-        </li>
-        <li>
-          {t.stillToSave}:{' '}
-          <b>{showMoney(Math.max(0, goal.estimatedCost - spentSum))}</b>
-          {converted && (
-            <small> · {t.original}: {formatMoneyWithCurrency(Math.max(0, goal.estimatedCost - spentSum), goal.currency)}</small>
-          )}
-        </li>
+        {percent ? (
+          <>
+            <li>
+              {t.progressLabel}: <b>{fmt(Math.min(100, spentSum))}% / 100%</b>
+            </li>
+            <li>
+              {t.stillToGo}: <b>{fmt(Math.max(0, 100 - spentSum))}%</b>
+            </li>
+          </>
+        ) : (
+          <>
+            <li>
+              {t.savedLabel}:{' '}
+              <b>{showMoney(spentSum)} / {showMoney(goal.estimatedCost)}</b>{' '}
+              ({fmt(pct)}% {t.ofGoal})
+              {converted && (
+                <small> · {t.original}: {formatMoneyWithCurrency(spentSum, goal.currency)} / {formatMoneyWithCurrency(goal.estimatedCost, goal.currency)}</small>
+              )}
+            </li>
+            <li>
+              {t.stillToSave}:{' '}
+              <b>{showMoney(Math.max(0, goal.estimatedCost - spentSum))}</b>
+              {converted && (
+                <small> · {t.original}: {formatMoneyWithCurrency(Math.max(0, goal.estimatedCost - spentSum), goal.currency)}</small>
+              )}
+            </li>
+          </>
+        )}
       </ul>
 
       <div className="checkin">
         <AmountInput
           key={`spent-${inputReset}`}
           value={spent}
-          money
-          placeholder={t.savedLabel}
-          suffix={goal.currency}
-          ariaLabel={`${t.savedLabel} (${goal.currency})`}
+          money={!percent}
+          placeholder={percent ? t.progressLabel : t.savedLabel}
+          suffix={percent ? '%' : goal.currency}
+          ariaLabel={percent ? `${t.progressLabel} (%)` : `${t.savedLabel} (${goal.currency})`}
           onChange={(v, ok) => {
             setSpent(v);
             setValid(ok);
@@ -342,16 +382,24 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
           <label>{t.year} <input type="text" inputMode="numeric" pattern="[0-9]*"
             value={editForm.year || ''}
             onChange={(e) => setEditForm({ ...editForm, year: Number(e.target.value.replace(/\D/g, '').slice(0, 4)) || 0 })} /></label>
-          <label>{t.amountToSave}
-            <AmountInput value={editForm.estimatedCost} money placeholder="0,00"
-              suffix={editForm.currency} ariaLabel={t.amountToSave}
-              onChange={(v, ok) => { setEditForm((f) => ({ ...f, estimatedCost: v })); setEditValid(ok); }} />
-          </label>
-          <label>{t.currency}
-            <select value={editForm.currency} onChange={(e) => setEditForm({ ...editForm, currency: e.target.value as CurrencyCode })}>
-              {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
-            </select>
-          </label>
+          <MeasureSelect value={editForm.measure} t={t}
+            onChange={(m) => setEditForm((f) => ({ ...f, measure: m }))} />
+          {editForm.measure === 'money' ? (
+            <>
+              <label>{t.amountToSave}
+                <AmountInput value={editForm.estimatedCost} money placeholder="0,00"
+                  suffix={editForm.currency} ariaLabel={t.amountToSave}
+                  onChange={(v, ok) => { setEditForm((f) => ({ ...f, estimatedCost: v })); setEditValid(ok); }} />
+              </label>
+              <label>{t.currency}
+                <select value={editForm.currency} onChange={(e) => setEditForm({ ...editForm, currency: e.target.value as CurrencyCode })}>
+                  {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
+                </select>
+              </label>
+            </>
+          ) : (
+            <p className="hint">{t.percentHint}</p>
+          )}
           <button onClick={saveEdit} disabled={!editValid}>{t.save}</button>
           <button onClick={() => setEditing(false)}>{t.cancel}</button>
         </div>
@@ -361,8 +409,12 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
         <ul className="history">
           {[...goal.checkins].reverse().slice(0, 5).map((c) => (
             <li key={c.id}>
-              {c.date}: +{showMoney(c.spent)} {t.saved}
-              {converted && <small> ({formatMoneyWithCurrency(c.spent, goal.currency)})</small>}
+              {percent ? (
+                <>{c.date}: +{fmt(c.spent)}% {t.advanced}</>
+              ) : (
+                <>{c.date}: +{showMoney(c.spent)} {t.saved}
+                {converted && <small> ({formatMoneyWithCurrency(c.spent, goal.currency)})</small>}</>
+              )}
               <button
                 className="link"
                 onClick={async () => {
@@ -382,8 +434,9 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
 
 function NewGoal({ reload, t }: { reload: () => void; t: Strings }) {
   const [form, setForm] = useState<{
-    title: string; year: number; estimatedCost: number | null; currency: string;
-  }>({ title: '', year: 2027, estimatedCost: null, currency: 'PLN' });
+    title: string; year: number; measure: Measure;
+    estimatedCost: number | null; currency: string;
+  }>({ title: '', year: 2027, measure: 'money', estimatedCost: null, currency: 'PLN' });
   const set = (k: string, v: string | number | null) =>
     setForm((f) => ({ ...f, [k]: v }));
   const [valid, setValid] = useState(true);
@@ -396,8 +449,8 @@ function NewGoal({ reload, t }: { reload: () => void; t: Strings }) {
         e.preventDefault();
         if (
           !valid ||
-          form.estimatedCost === null ||
-          form.estimatedCost <= 0 ||
+          (form.measure === 'money' &&
+            (form.estimatedCost === null || form.estimatedCost <= 0)) ||
           !Number.isInteger(form.year) ||
           form.year < 2000 ||
           form.year > 2100
@@ -409,10 +462,12 @@ function NewGoal({ reload, t }: { reload: () => void; t: Strings }) {
         await api.createGoal({
           title: form.title,
           year: form.year,
-          estimatedCost: form.estimatedCost,
-          currency: form.currency,
+          measure: form.measure,
+          ...(form.measure === 'money'
+            ? { estimatedCost: form.estimatedCost as number, currency: form.currency }
+            : {}),
         });
-        setForm({ title: '', year: form.year, estimatedCost: null, currency: form.currency });
+        setForm({ title: '', year: form.year, measure: form.measure, estimatedCost: null, currency: form.currency });
         reload();
       }}
     >
@@ -424,24 +479,32 @@ function NewGoal({ reload, t }: { reload: () => void; t: Strings }) {
         onChange={(e) =>
           set('year', Number(e.target.value.replace(/\D/g, '').slice(0, 4)) || 0)
         } /></label>
-      <label>{t.amountToSave}
-        <AmountInput
-          value={form.estimatedCost}
-          money
-          placeholder="0,00"
-          suffix={form.currency || undefined}
-          ariaLabel={t.amountToSave}
-          onChange={(v, ok) => {
-            set('estimatedCost', v);
-            setValid(ok);
-          }}
-        />
-      </label>
-      <label>{t.currency}
-        <select value={form.currency} onChange={(e) => set('currency', e.target.value)}>
-          {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
-        </select>
-      </label>
+      <MeasureSelect value={form.measure} t={t}
+        onChange={(m) => setForm((f) => ({ ...f, measure: m }))} />
+      {form.measure === 'money' ? (
+        <>
+          <label>{t.amountToSave}
+            <AmountInput
+              value={form.estimatedCost}
+              money
+              placeholder="0,00"
+              suffix={form.currency || undefined}
+              ariaLabel={t.amountToSave}
+              onChange={(v, ok) => {
+                set('estimatedCost', v);
+                setValid(ok);
+              }}
+            />
+          </label>
+          <label>{t.currency}
+            <select value={form.currency} onChange={(e) => set('currency', e.target.value)}>
+              {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
+            </select>
+          </label>
+        </>
+      ) : (
+        <p className="hint">{t.percentHint}</p>
+      )}
       {error && <p className="error">{error}</p>}
       <button type="submit" disabled={!valid}>
         {t.addGoal}

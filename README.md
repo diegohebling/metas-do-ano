@@ -1,21 +1,23 @@
 # 🎯 Metas do Ano — Yearly Goals Tracker
 
 A yearly goals tracker built by [Diego Hebling](https://github.com/diegohebling).
-Set goals for the year (starting 2027) — title, year, amount to save and
-currency — log check-ins with how much was saved up toward each goal, and
-watch overall progress against how much of the year has already elapsed.
-The target is always 100%: progress is simply saved / amount to save.
+Set goals for the year (starting 2027) — title and year, measured in
+**money** (amount to save + currency, check-ins are money saved) or in
+**percentage** (for goals without an amount, e.g. learning a language;
+each check-in adds progress in % up to 100%) — and watch overall
+progress against how much of the year has already elapsed.
 
 Um acompanhador de metas anuais: defina metas para o ano (começando em 2027)
-— título, ano, valor a guardar e moeda —, registre check-ins com o valor
-guardado e acompanhe o progresso geral comparado ao ano já decorrido.
-O alvo é sempre 100%: progresso é guardado / valor a guardar.
+— título e ano, medindo em **dinheiro** (valor a guardar + moeda, check-ins
+com o valor guardado) ou em **porcentagem** (para metas sem valor, ex.:
+aprender um idioma; cada check-in soma o avanço em % até 100%) — e
+acompanhe o progresso geral comparado ao ano já decorrido.
 
 **Live:** https://metas-do-ano.hebling.workers.dev (Cloudflare Workers free tier, KV persistence, Google sign-in allowlist)
 
 ## Features / Funcionalidades
 
-- Goals are just **title, year, amount to save and currency**; target is always 100%
+- Goals are **title + year**, measured in **money** (amount to save + currency) or **percentage** (progress check-ins in %, up to 100%)
 - **Check-ins** with the amount saved in the period; progress updates immediately
 - Overall progress vs. elapsed year, with an on-pace / behind-pace indicator
 - Per-goal remaining amount, amount saved vs. amount still to save, and pace
@@ -26,7 +28,7 @@ O alvo é sempre 100%: progresso é guardado / valor a guardar.
   bank table A, Frankfurter/ECB backup), showing the quote, source and date;
   conversion is display-only, stored amounts keep their original currency
 - **Interface in Portuguese, English, Polish and Russian**, preference saved
-- **Edit an existing goal** (title, year, amount to save, currency)
+- **Edit an existing goal** (title, year, measure, amount to save, currency)
   without losing its check-ins
 - **Secure Google sign-in** with an e-mail allowlist — the board stays locked
   for anyone else; sessions last 7 days

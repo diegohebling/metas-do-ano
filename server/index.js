@@ -180,6 +180,7 @@ app.get('/api/goals', requireAuth, (_req, res) => {
     id: g.id,
     title: g.title,
     year: num(g.year, 2027),
+    measure: g.measure === 'percent' ? 'percent' : 'money',
     estimatedCost: parseAmount(g.estimatedCost) ?? 0,
     currency: g.currency || 'PLN',
     createdAt: g.createdAt,
@@ -194,15 +195,17 @@ app.get('/api/goals', requireAuth, (_req, res) => {
 app.post('/api/goals', requireAuth, (req, res) => {
   const b = req.body || {};
   if (!b.title?.trim()) return res.status(400).json({ error: 'Title required' });
+  const measure = b.measure === 'percent' ? 'percent' : 'money';
   const estimatedCost = b.estimatedCost === undefined ? 0 : parseAmount(b.estimatedCost);
-  if (estimatedCost === null || estimatedCost <= 0) {
+  if (measure === 'money' && (estimatedCost === null || estimatedCost <= 0)) {
     return res.status(400).json({ error: 'Valor inválido: valor a guardar > 0' });
   }
   const goal = {
     id: id(),
     title: b.title.trim(),
     year: num(b.year, 2027),
-    estimatedCost,
+    measure,
+    estimatedCost: estimatedCost ?? 0,
     currency: ['BRL', 'PLN', 'EUR', 'USD'].includes(b.currency?.trim()?.toUpperCase())
       ? b.currency.trim().toUpperCase()
       : 'PLN',
@@ -219,13 +222,20 @@ app.put('/api/goals/:id', requireAuth, (req, res) => {
   const b = req.body || {};
   if (typeof b.title === 'string' && b.title.trim()) goal.title = b.title.trim();
   if (b.year !== undefined) goal.year = num(b.year, goal.year);
+  const nextMeasure = b.measure === 'percent' || b.measure === 'money' ? b.measure : goal.measure;
+  let nextCost = goal.estimatedCost;
   if (b.estimatedCost !== undefined) {
     const parsed = parseAmount(b.estimatedCost);
-    if (parsed === null || parsed <= 0) {
+    if (parsed === null || (nextMeasure !== 'percent' && parsed <= 0)) {
       return res.status(400).json({ error: 'Valor inválido: valor a guardar > 0' });
     }
-    goal.estimatedCost = parsed;
+    nextCost = parsed;
   }
+  if (nextMeasure !== 'percent' && !(parseAmount(nextCost) > 0)) {
+    return res.status(400).json({ error: 'Valor inválido: valor a guardar > 0' });
+  }
+  goal.measure = nextMeasure;
+  goal.estimatedCost = nextCost;
   if (['BRL', 'PLN', 'EUR', 'USD'].includes(b.currency?.trim()?.toUpperCase())) {
     goal.currency = b.currency.trim().toUpperCase();
   }
@@ -233,6 +243,7 @@ app.put('/api/goals/:id', requireAuth, (req, res) => {
   res.json({
     goal: {
       id: goal.id, title: goal.title, year: num(goal.year, 2027),
+      measure: goal.measure === 'percent' ? 'percent' : 'money',
       estimatedCost: parseAmount(goal.estimatedCost) ?? 0,
       currency: goal.currency || 'PLN', createdAt: goal.createdAt,
     },
@@ -252,8 +263,8 @@ app.post('/api/goals/:id/checkins', requireAuth, (req, res) => {
   if (!goal) return res.status(404).json({ error: 'Goal not found' });
   const b = req.body || {};
   const spent = b.spent === undefined ? 0 : parseAmount(b.spent);
-  if (spent === null) {
-    return res.status(400).json({ error: 'Valor inválido: guardado >= 0' });
+  if (spent === null || (goal.measure === 'percent' && spent > 100)) {
+    return res.status(400).json({ error: 'Valor inválido: guardado >= 0 (avanço até 100%)' });
   }
   const checkin = {
     id: id(),
