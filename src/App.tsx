@@ -7,6 +7,13 @@ import {
   spentTotal,
   yearElapsed,
 } from './types';
+import {
+  formatAmountForInput,
+  formatAmountWhileTyping,
+  formatMoneyWithCurrency,
+  isValidAmountText,
+  parseAmount,
+} from './amount';
 
 declare global {
   interface Window {
@@ -22,7 +29,67 @@ declare global {
 }
 
 const fmt = (n: number) =>
-  n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+  (Number(n) || 0).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+
+/**
+ * Monetary / numeric input: decimal keypad on mobile, thousands grouped
+ * while typing ("100.000"), full money format on blur ("100.000,00"),
+ * accepts "," or "." as decimal separator, value is always a number
+ * (or null when empty/invalid), never a string.
+ */
+function AmountInput({
+  value,
+  onChange,
+  placeholder,
+  suffix,
+  money = false,
+  ariaLabel,
+}: {
+  value: number | null;
+  onChange: (v: number | null, valid: boolean) => void;
+  placeholder?: string;
+  suffix?: string;
+  money?: boolean;
+  ariaLabel?: string;
+}) {
+  const [text, setText] = useState(() =>
+    value === null ? '' : formatAmountForInput(value, money),
+  );
+  const [focused, setFocused] = useState(false);
+  const invalid = !isValidAmountText(text);
+
+  useEffect(() => {
+    if (!focused) setText(value === null ? '' : formatAmountForInput(value, money));
+  }, [value, money, focused]);
+
+  return (
+    <span className="amount-input">
+      <input
+        type="text"
+        inputMode="decimal"
+        autoComplete="off"
+        aria-label={ariaLabel || placeholder}
+        aria-invalid={invalid}
+        className={invalid ? 'invalid' : undefined}
+        placeholder={placeholder}
+        value={text}
+        onFocus={() => setFocused(true)}
+        onChange={(e) => {
+          const formatted = formatAmountWhileTyping(e.target.value, text);
+          setText(formatted);
+          onChange(parseAmount(formatted), isValidAmountText(formatted));
+        }}
+        onBlur={() => {
+          setFocused(false);
+          const parsed = parseAmount(text);
+          setText(parsed === null ? '' : formatAmountForInput(parsed, money));
+          onChange(parsed, true);
+        }}
+      />
+      {suffix && <span className="amount-suffix">{suffix}</span>}
+    </span>
+  );
+}
 
 function GoogleLogin({ onLogin }: { onLogin: (name: string) => void }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -113,8 +180,10 @@ function MonthlyChart({ goals, year }: { goals: Goal[]; year: number }) {
 }
 
 function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
-  const [realized, setRealized] = useState('');
-  const [spent, setSpent] = useState('');
+  const [realized, setRealized] = useState<number | null>(null);
+  const [spent, setSpent] = useState<number | null>(null);
+  const [valid, setValid] = useState({ realized: true, spent: true });
+  const [error, setError] = useState('');
   const pct = progressPct(goal);
   const done = realizedTotal(goal);
   const spentSum = spentTotal(goal);
@@ -125,13 +194,18 @@ function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
     goal.estimatedCost > 0 ? Math.min(100, (spentSum / goal.estimatedCost) * 100) : 0;
 
   const addCheckin = async () => {
+    if (!valid.realized || !valid.spent || (realized ?? 0) < 0 || (spent ?? 0) < 0) {
+      setError('Use valores válidos, maiores ou iguais a zero (ex.: 1.234,56).');
+      return;
+    }
+    setError('');
     await api.addCheckin(goal.id, {
       date: new Date().toISOString().slice(0, 10),
-      realized: Number(realized) || 0,
-      spent: Number(spent) || 0,
+      realized: realized ?? 0,
+      spent: spent ?? 0,
     });
-    setRealized('');
-    setSpent('');
+    setRealized(null);
+    setSpent(null);
     reload();
   };
 
@@ -157,25 +231,52 @@ function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
         <li>Falta: <b>{fmt(remaining)} {goal.unitLabel}</b></li>
         <li>Ritmo: <b>{pace}</b> (ano decorrido {fmt(elapsed)}%)</li>
         <li>
-          Guardado: <b>{fmt(spentSum)} / {fmt(goal.estimatedCost)} {goal.currency}</b>{' '}
+          Guardado:{' '}
+          <b>
+            {formatMoneyWithCurrency(spentSum, goal.currency)} /{' '}
+            {formatMoneyWithCurrency(goal.estimatedCost, goal.currency)}
+          </b>{' '}
           ({fmt(budgetPct)}% da meta)
         </li>
         {goal.estimatedCost > 0 && (
-          <li>Falta guardar: <b>{fmt(Math.max(0, goal.estimatedCost - spentSum))} {goal.currency}</b></li>
+          <li>
+            Falta guardar:{' '}
+            <b>
+              {formatMoneyWithCurrency(
+                Math.max(0, goal.estimatedCost - spentSum),
+                goal.currency,
+              )}
+            </b>
+          </li>
         )}
       </ul>
       {goal.notes && <p className="notes">{goal.notes}</p>}
 
       <div className="checkin">
-        <input
-          type="number" placeholder={`Realizado (${goal.unitLabel || 'valor'})`}
-          value={realized} onChange={(e) => setRealized(e.target.value)}
+        <AmountInput
+          value={realized}
+          placeholder="Realizado"
+          suffix={goal.unitLabel || undefined}
+          ariaLabel={`Realizado (${goal.unitLabel || 'valor'})`}
+          onChange={(v, ok) => {
+            setRealized(v);
+            setValid((s) => ({ ...s, realized: ok }));
+          }}
         />
-        <input
-          type="number" placeholder={`Guardado (${goal.currency})`}
-          value={spent} onChange={(e) => setSpent(e.target.value)}
+        <AmountInput
+          value={spent}
+          money
+          placeholder="Guardado"
+          suffix={goal.currency}
+          ariaLabel={`Guardado (${goal.currency})`}
+          onChange={(v, ok) => {
+            setSpent(v);
+            setValid((s) => ({ ...s, spent: ok }));
+          }}
         />
-        <button onClick={addCheckin}>Check-in</button>
+        <button onClick={addCheckin} disabled={!valid.realized || !valid.spent}>
+          Check-in
+        </button>
         <button
           className="danger"
           onClick={async () => {
@@ -188,12 +289,14 @@ function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
           Excluir
         </button>
       </div>
+      {error && <p className="error">{error}</p>}
 
       {goal.checkins.length > 0 && (
         <ul className="history">
           {[...goal.checkins].reverse().slice(0, 5).map((c) => (
             <li key={c.id}>
-              {c.date}: +{fmt(c.realized)} {goal.unitLabel}, +{fmt(c.spent)} {goal.currency} guardado
+              {c.date}: +{fmt(c.realized)} {goal.unitLabel}, +
+              {formatMoneyWithCurrency(c.spent, goal.currency)} guardado
               <button
                 className="link"
                 onClick={async () => {
@@ -212,18 +315,45 @@ function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
 }
 
 function NewGoal({ reload }: { reload: () => void }) {
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<{
+    title: string; category: string; year: number; target: number | null;
+    unit: string; unitLabel: string; estimatedCost: number | null;
+    currency: string; cadence: string; notes: string;
+  }>({
     title: '', category: '', year: 2027, target: 100, unit: 'percent',
-    unitLabel: '%', estimatedCost: 0, currency: 'PLN', cadence: 'monthly', notes: '',
+    unitLabel: '%', estimatedCost: null, currency: 'PLN', cadence: 'monthly', notes: '',
   });
-  const set = (k: string, v: string | number) => setForm((f) => ({ ...f, [k]: v }));
+  const set = (k: string, v: string | number | null) =>
+    setForm((f) => ({ ...f, [k]: v }));
+  const [valid, setValid] = useState({ target: true, estimatedCost: true });
+  const [error, setError] = useState('');
 
   return (
     <form
       className="card new-goal"
       onSubmit={async (e) => {
         e.preventDefault();
-        await api.createGoal(form as Partial<Goal>);
+        if (
+          !valid.target ||
+          !valid.estimatedCost ||
+          form.target === null ||
+          form.target <= 0 ||
+          (form.estimatedCost ?? 0) < 0 ||
+          !Number.isInteger(form.year) ||
+          form.year < 2000 ||
+          form.year > 2100
+        ) {
+          setError(
+            'Confira os valores: alvo maior que zero, valor a guardar maior ou igual a zero (ex.: 100.000,00).',
+          );
+          return;
+        }
+        setError('');
+        await api.createGoal({
+          ...form,
+          target: form.target,
+          estimatedCost: form.estimatedCost ?? 0,
+        } as Partial<Goal>);
         setForm({ ...form, title: '', notes: '' });
         reload();
       }}
@@ -233,10 +363,23 @@ function NewGoal({ reload }: { reload: () => void }) {
         onChange={(e) => set('title', e.target.value)} />
       <input placeholder="Categoria" value={form.category}
         onChange={(e) => set('category', e.target.value)} />
-      <label>Ano <input type="number" value={form.year}
-        onChange={(e) => set('year', Number(e.target.value))} /></label>
-      <label>Alvo <input type="number" value={form.target}
-        onChange={(e) => set('target', Number(e.target.value))} /></label>
+      <label>Ano <input type="text" inputMode="numeric" pattern="[0-9]*"
+        value={form.year || ''}
+        onChange={(e) =>
+          set('year', Number(e.target.value.replace(/\D/g, '').slice(0, 4)) || 0)
+        } /></label>
+      <label>Alvo
+        <AmountInput
+          value={form.target}
+          money={form.unit === 'value'}
+          suffix={form.unit === 'percent' ? '%' : form.unitLabel || undefined}
+          ariaLabel="Alvo"
+          onChange={(v, ok) => {
+            set('target', v);
+            setValid((s) => ({ ...s, target: ok }));
+          }}
+        />
+      </label>
       <label>Tipo
         <select value={form.unit} onChange={(e) => set('unit', e.target.value)}>
           <option value="percent">Percentual (%)</option>
@@ -245,8 +388,19 @@ function NewGoal({ reload }: { reload: () => void }) {
       </label>
       <label>Unidade <input value={form.unitLabel}
         onChange={(e) => set('unitLabel', e.target.value)} /></label>
-      <label>Valor a guardar <input type="number" value={form.estimatedCost}
-        onChange={(e) => set('estimatedCost', Number(e.target.value))} /></label>
+      <label>Valor a guardar
+        <AmountInput
+          value={form.estimatedCost}
+          money
+          placeholder="0,00"
+          suffix={form.currency || undefined}
+          ariaLabel="Valor a guardar"
+          onChange={(v, ok) => {
+            set('estimatedCost', v);
+            setValid((s) => ({ ...s, estimatedCost: ok }));
+          }}
+        />
+      </label>
       <label>Moeda <input value={form.currency}
         onChange={(e) => set('currency', e.target.value)} /></label>
       <label>Check-in
@@ -257,7 +411,10 @@ function NewGoal({ reload }: { reload: () => void }) {
       </label>
       <input placeholder="Notas (opcional)" value={form.notes}
         onChange={(e) => set('notes', e.target.value)} />
-      <button type="submit">Adicionar meta</button>
+      {error && <p className="error">{error}</p>}
+      <button type="submit" disabled={!valid.target || !valid.estimatedCost}>
+        Adicionar meta
+      </button>
     </form>
   );
 }

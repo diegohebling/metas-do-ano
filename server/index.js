@@ -117,13 +117,39 @@ const num = (v, fallback = 0) => {
   const n = Number(v);
   return Number.isFinite(n) ? n : fallback;
 };
+// Amounts are stored as numbers, never strings. Accepts a JSON number or
+// a pt-BR formatted string ("100.000,00" / "1.50"); null when invalid/<0.
+const parseAmount = (v) => {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null;
+  if (typeof v !== 'string') return null;
+  const str = v.replace(/[^\d.,-]/g, '').trim();
+  if (!str || str.startsWith('-')) return null;
+  let normalized;
+  if (/^\d{1,3}(\.\d{3})+(,\d*)?$/.test(str)) {
+    normalized = str.replace(/\./g, '').replace(',', '.');
+  } else if (str.includes(',') && str.includes('.')) {
+    normalized = str.lastIndexOf(',') > str.lastIndexOf('.')
+      ? str.replace(/\./g, '').replace(',', '.')
+      : str.replace(/,/g, '');
+  } else if (str.includes(',')) {
+    normalized = str.replace(',', '.');
+  } else {
+    normalized = str;
+  }
+  const n = Number(normalized);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
 
 app.get('/api/goals', requireAuth, (_req, res) => {
   const goals = db.goals.map((g) => ({
     ...g,
+    year: num(g.year, 2027),
+    target: parseAmount(g.target) ?? 100,
+    estimatedCost: parseAmount(g.estimatedCost) ?? 0,
     checkins: db.checkins
       .filter((c) => c.goalId === g.id)
-      .sort((a, b) => a.date.localeCompare(b.date)),
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((c) => ({ ...c, realized: parseAmount(c.realized) ?? 0, spent: parseAmount(c.spent) ?? 0 })),
   }));
   res.json({ goals });
 });
@@ -131,15 +157,20 @@ app.get('/api/goals', requireAuth, (_req, res) => {
 app.post('/api/goals', requireAuth, (req, res) => {
   const b = req.body || {};
   if (!b.title?.trim()) return res.status(400).json({ error: 'Title required' });
+  const target = b.target === undefined ? 100 : parseAmount(b.target);
+  const estimatedCost = b.estimatedCost === undefined ? 0 : parseAmount(b.estimatedCost);
+  if (target === null || target <= 0 || estimatedCost === null) {
+    return res.status(400).json({ error: 'Valores inválidos: alvo > 0 e valor a guardar >= 0' });
+  }
   const goal = {
     id: id(),
     title: b.title.trim(),
     category: b.category?.trim() || 'Geral',
     year: num(b.year, 2027),
-    target: num(b.target, 100),
+    target,
     unit: b.unit === 'value' ? 'value' : 'percent',
     unitLabel: b.unitLabel?.trim() || (b.unit === 'value' ? '' : '%'),
-    estimatedCost: num(b.estimatedCost),
+    estimatedCost,
     currency: b.currency?.trim() || 'PLN',
     cadence: b.cadence === 'weekly' ? 'weekly' : 'monthly',
     notes: b.notes?.trim() || '',
@@ -157,8 +188,15 @@ app.put('/api/goals/:id', requireAuth, (req, res) => {
   for (const k of ['title', 'category', 'unitLabel', 'currency', 'notes']) {
     if (typeof b[k] === 'string') goal[k] = b[k].trim();
   }
-  for (const k of ['year', 'target', 'estimatedCost']) {
-    if (b[k] !== undefined) goal[k] = num(b[k], goal[k]);
+  if (b.year !== undefined) goal.year = num(b.year, goal.year);
+  for (const k of ['target', 'estimatedCost']) {
+    if (b[k] !== undefined) {
+      const parsed = parseAmount(b[k]);
+      if (parsed === null || (k === 'target' && parsed <= 0)) {
+        return res.status(400).json({ error: 'Valores inválidos: alvo > 0 e valor a guardar >= 0' });
+      }
+      goal[k] = parsed;
+    }
   }
   if (b.unit === 'value' || b.unit === 'percent') goal.unit = b.unit;
   if (b.cadence === 'weekly' || b.cadence === 'monthly') goal.cadence = b.cadence;
@@ -178,12 +216,17 @@ app.post('/api/goals/:id/checkins', requireAuth, (req, res) => {
   const goal = db.goals.find((g) => g.id === req.params.id);
   if (!goal) return res.status(404).json({ error: 'Goal not found' });
   const b = req.body || {};
+  const realized = b.realized === undefined ? 0 : parseAmount(b.realized);
+  const spent = b.spent === undefined ? 0 : parseAmount(b.spent);
+  if (realized === null || spent === null) {
+    return res.status(400).json({ error: 'Valores inválidos: realizado e guardado >= 0' });
+  }
   const checkin = {
     id: id(),
     goalId: goal.id,
     date: b.date || new Date().toISOString().slice(0, 10),
-    realized: num(b.realized),
-    spent: num(b.spent),
+    realized,
+    spent,
     note: b.note?.trim() || '',
   };
   db.checkins.push(checkin);

@@ -81,6 +81,30 @@ const num = (v, fallback = 0) => {
   const n = Number(v);
   return Number.isFinite(n) ? n : fallback;
 };
+// Amounts are stored as numbers, never strings. Accepts a JSON number or
+// a pt-BR formatted string ("100.000,00" / "1.50"); returns null when
+// invalid or negative so the caller can reject with 400.
+const parseAmount = (v) => {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : null;
+  if (typeof v !== 'string') return null;
+  const s = v.replace(/[^\d.,-]/g, '').trim();
+  if (!s || s.startsWith('-')) return null;
+  let normalized;
+  if (/^\d{1,3}(\.\d{3})+(,\d*)?$/.test(s)) {
+    normalized = s.replace(/\./g, '').replace(',', '.');
+  } else if (s.includes(',') && s.includes('.')) {
+    normalized =
+      s.lastIndexOf(',') > s.lastIndexOf('.')
+        ? s.replace(/\./g, '').replace(',', '.')
+        : s.replace(/,/g, '');
+  } else if (s.includes(',')) {
+    normalized = s.replace(',', '.');
+  } else {
+    normalized = s;
+  }
+  const n = Number(normalized);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
 
 async function api(request, env, url) {
   const path = url.pathname;
@@ -128,24 +152,39 @@ async function api(request, env, url) {
     return json({
       goals: db.goals.map((g) => ({
         ...g,
+        // Normalize legacy string values to numbers on read.
+        year: num(g.year, 2027),
+        target: parseAmount(g.target) ?? 100,
+        estimatedCost: parseAmount(g.estimatedCost) ?? 0,
         checkins: db.checkins
           .filter((c) => c.goalId === g.id)
-          .sort((a, b) => a.date.localeCompare(b.date)),
+          .sort((a, b) => a.date.localeCompare(b.date))
+          .map((c) => ({
+            ...c,
+            realized: parseAmount(c.realized) ?? 0,
+            spent: parseAmount(c.spent) ?? 0,
+          })),
       })),
     });
   }
 
   if (path === '/api/goals' && method === 'POST') {
     if (!body.title?.trim()) return json({ error: 'Title required' }, 400);
+    const target = body.target === undefined ? 100 : parseAmount(body.target);
+    const estimatedCost =
+      body.estimatedCost === undefined ? 0 : parseAmount(body.estimatedCost);
+    if (target === null || target <= 0 || estimatedCost === null) {
+      return json({ error: 'Valores inválidos: alvo > 0 e valor a guardar >= 0' }, 400);
+    }
     const goal = {
       id: crypto.randomUUID(),
       title: body.title.trim(),
       category: body.category?.trim() || 'Geral',
       year: num(body.year, 2027),
-      target: num(body.target, 100),
+      target,
       unit: body.unit === 'value' ? 'value' : 'percent',
       unitLabel: body.unitLabel?.trim() || (body.unit === 'value' ? '' : '%'),
-      estimatedCost: num(body.estimatedCost),
+      estimatedCost,
       currency: body.currency?.trim() || 'PLN',
       cadence: body.cadence === 'weekly' ? 'weekly' : 'monthly',
       notes: body.notes?.trim() || '',
@@ -163,8 +202,15 @@ async function api(request, env, url) {
     for (const k of ['title', 'category', 'unitLabel', 'currency', 'notes']) {
       if (typeof body[k] === 'string') goal[k] = body[k].trim();
     }
-    for (const k of ['year', 'target', 'estimatedCost']) {
-      if (body[k] !== undefined) goal[k] = num(body[k], goal[k]);
+    if (body.year !== undefined) goal.year = num(body.year, goal.year);
+    for (const k of ['target', 'estimatedCost']) {
+      if (body[k] !== undefined) {
+        const parsed = parseAmount(body[k]);
+        if (parsed === null || (k === 'target' && parsed <= 0)) {
+          return json({ error: 'Valores inválidos: alvo > 0 e valor a guardar >= 0' }, 400);
+        }
+        goal[k] = parsed;
+      }
     }
     if (body.unit === 'value' || body.unit === 'percent') goal.unit = body.unit;
     if (body.cadence === 'weekly' || body.cadence === 'monthly') {
@@ -184,12 +230,17 @@ async function api(request, env, url) {
   if (checkinMatch && method === 'POST') {
     const goal = db.goals.find((g) => g.id === checkinMatch[1]);
     if (!goal) return json({ error: 'Goal not found' }, 404);
+    const realized = body.realized === undefined ? 0 : parseAmount(body.realized);
+    const spent = body.spent === undefined ? 0 : parseAmount(body.spent);
+    if (realized === null || spent === null) {
+      return json({ error: 'Valores inválidos: realizado e guardado >= 0' }, 400);
+    }
     const checkin = {
       id: crypto.randomUUID(),
       goalId: goal.id,
       date: body.date || new Date().toISOString().slice(0, 10),
-      realized: num(body.realized),
-      spent: num(body.spent),
+      realized,
+      spent,
       note: body.note?.trim() || '',
     };
     db.checkins.push(checkin);
@@ -212,13 +263,17 @@ export default {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/api/')) return api(request, env, url);
     const assets = await loadAssets();
-    const asset = assets[url.pathname] || assets['/index.html'];
+    const found = assets[url.pathname];
+    const asset = found || assets['/index.html'];
     return new Response(asset.body, {
       headers: {
         'Content-Type': asset.type,
-        'Cache-Control': url.pathname.startsWith('/assets/')
-          ? 'public, max-age=31536000, immutable'
-          : 'no-cache',
+        // Only real hashed assets are immutable; the SPA fallback must
+        // never be cached under an asset URL during deploy propagation.
+        'Cache-Control':
+          found && url.pathname.startsWith('/assets/')
+            ? 'public, max-age=31536000, immutable'
+            : 'no-cache',
       },
     });
   },

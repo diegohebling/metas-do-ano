@@ -23,14 +23,17 @@ export interface Goal {
   checkins: Checkin[];
 }
 
+// Number() coercion guards against legacy records stored as strings.
 export const realizedTotal = (g: Goal) =>
-  g.checkins.reduce((sum, c) => sum + c.realized, 0);
+  g.checkins.reduce((sum, c) => sum + (Number(c.realized) || 0), 0);
 
 export const spentTotal = (g: Goal) =>
-  g.checkins.reduce((sum, c) => sum + c.spent, 0);
+  g.checkins.reduce((sum, c) => sum + (Number(c.spent) || 0), 0);
 
 export const progressPct = (g: Goal) =>
-  g.target > 0 ? Math.min(100, (realizedTotal(g) / g.target) * 100) : 0;
+  Number(g.target) > 0
+    ? Math.min(100, (realizedTotal(g) / Number(g.target)) * 100)
+    : 0;
 
 /** Fraction of the goal's year that has already elapsed (0..1). */
 export function yearElapsed(year: number, now = new Date()): number {
