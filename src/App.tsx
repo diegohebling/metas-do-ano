@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, getToken, setToken } from './api';
 import {
   type Goal,
+  monthlyBuckets,
   progressPct,
   realizedTotal,
+  savedPct,
   spentTotal,
   yearElapsed,
 } from './types';
@@ -144,33 +146,28 @@ function GoogleLogin({ onLogin }: { onLogin: (name: string) => void }) {
   );
 }
 
-function MonthlyChart({ goals, year }: { goals: Goal[]; year: number }) {
-  const months = useMemo(() => {
-    const buckets = Array.from({ length: 12 }, () => ({ realized: 0, spent: 0 }));
-    for (const g of goals) {
-      for (const c of g.checkins) {
-        const d = new Date(c.date + 'T12:00:00');
-        if (d.getFullYear() === year) {
-          buckets[d.getMonth()].realized += c.realized;
-          buckets[d.getMonth()].spent += c.spent;
-        }
-      }
-    }
-    return buckets;
-  }, [goals, year]);
-  const max = Math.max(1, ...months.map((m) => Math.max(m.realized, m.spent)));
+function MonthlyChart({ goals }: { goals: Goal[] }) {
+  // Rolling last 12 months: a check-in made today always appears,
+  // even when saving in Dec 2026 for a 2027 goal. Both series are
+  // percentage points of the goal, so they share one scale.
+  const months = useMemo(() => monthlyBuckets(goals), [goals]);
+  const max = Math.max(1, ...months.map((m) => Math.max(m.realizedPp, m.savedPp)));
   const labels = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
   return (
     <section className="card">
-      <h2>Realizado × guardado por mês ({year})</h2>
+      <h2>Realizado × guardado por mês (últimos 12 meses)</h2>
       <div className="chart">
-        {months.map((m, i) => (
-          <div className="bar-col" key={i} title={`${labels[i]}: realizado ${fmt(m.realized)}, guardado ${fmt(m.spent)}`}>
+        {months.map((m) => (
+          <div
+            className="bar-col"
+            key={`${m.year}-${m.month}`}
+            title={`${labels[m.month]}/${m.year}: realizado +${fmt(m.realizedPp)}%, guardado +${fmt(m.savedPp)}% (${fmt(m.savedMoney)})`}
+          >
             <div className="bars">
-              <div className="bar realized" style={{ height: `${(m.realized / max) * 100}%` }} />
-              <div className="bar spent" style={{ height: `${(m.spent / max) * 100}%` }} />
+              <div className="bar realized" style={{ height: `${(m.realizedPp / max) * 100}%` }} />
+              <div className="bar spent" style={{ height: `${(m.savedPp / max) * 100}%` }} />
             </div>
-            <span>{labels[i]}</span>
+            <span>{labels[m.month]}</span>
           </div>
         ))}
       </div>
@@ -179,7 +176,7 @@ function MonthlyChart({ goals, year }: { goals: Goal[]; year: number }) {
   );
 }
 
-function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
+function GoalCard({ goal, reload }: { goal: Goal; reload: () => Promise<void> }) {
   const [realized, setRealized] = useState<number | null>(null);
   const [spent, setSpent] = useState<number | null>(null);
   const [valid, setValid] = useState({ realized: true, spent: true });
@@ -190,8 +187,7 @@ function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
   const remaining = Math.max(0, goal.target - done);
   const elapsed = yearElapsed(goal.year) * 100;
   const pace = pct >= elapsed ? 'no ritmo ✅' : 'atrás do ritmo ⚠️';
-  const budgetPct =
-    goal.estimatedCost > 0 ? Math.min(100, (spentSum / goal.estimatedCost) * 100) : 0;
+  const budgetPct = savedPct(goal);
 
   const addCheckin = async () => {
     if (!valid.realized || !valid.spent || (realized ?? 0) < 0 || (spent ?? 0) < 0) {
@@ -199,14 +195,20 @@ function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
       return;
     }
     setError('');
-    await api.addCheckin(goal.id, {
-      date: new Date().toISOString().slice(0, 10),
-      realized: realized ?? 0,
-      spent: spent ?? 0,
-    });
+    try {
+      await api.addCheckin(goal.id, {
+        date: new Date().toISOString().slice(0, 10),
+        realized: realized ?? 0,
+        spent: spent ?? 0,
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Não consegui salvar o check-in.');
+      return;
+    }
     setRealized(null);
     setSpent(null);
-    reload();
+    // Reload before finishing so bar, % and chart update right away.
+    await reload();
   };
 
   return (
@@ -227,8 +229,12 @@ function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
       </div>
 
       <ul className="stats">
-        <li>Realizado: <b>{fmt(done)} / {fmt(goal.target)} {goal.unitLabel}</b></li>
-        <li>Falta: <b>{fmt(remaining)} {goal.unitLabel}</b></li>
+        {(goal.estimatedCost <= 0 || done > 0) && (
+          <>
+            <li>Realizado: <b>{fmt(done)} / {fmt(goal.target)} {goal.unitLabel}</b></li>
+            <li>Falta: <b>{fmt(remaining)} {goal.unitLabel}</b></li>
+          </>
+        )}
         <li>Ritmo: <b>{pace}</b> (ano decorrido {fmt(elapsed)}%)</li>
         <li>
           Guardado:{' '}
@@ -505,7 +511,7 @@ export default function App() {
         </p>
       </section>
 
-      <MonthlyChart goals={goals} year={year} />
+      <MonthlyChart goals={goals} />
 
       <div className="toolbar">
         <input placeholder="Buscar meta…" value={search}
