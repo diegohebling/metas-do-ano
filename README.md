@@ -9,6 +9,8 @@ Um acompanhador de metas anuais: defina metas para o ano (começando em 2027),
 registre check-ins semanais ou mensais com o realizado e o gasto, e acompanhe
 o progresso geral comparado ao ano já decorrido.
 
+**Live:** https://metas-do-ano.hebling.workers.dev (Cloudflare Workers free tier, KV persistence, Google sign-in allowlist)
+
 ## Features / Funcionalidades
 
 - Goals with a target in **percent or real value**, estimated cost and currency
@@ -73,3 +75,19 @@ SESSION_SECRET=<long-random-string> npm start   # serves API + built frontend
 
 Diego Hebling — Kraków, Poland · [diegohebling.top](https://diegohebling.top) ·
 [GitHub](https://github.com/diegohebling)
+
+
+## Deploy (Cloudflare Workers, free)
+
+Production runs as a single Cloudflare Worker serving the built frontend
+and the REST API on one origin, with durable persistence in Cloudflare KV
+(binding `METAS_KV`, key `db`). `SESSION_SECRET` is a Worker secret.
+
+```bash
+npm run build
+node scripts/build-worker.mjs   # embeds dist assets into dist-worker/worker.js
+python3 scripts/deploy.py       # uploads via the Cloudflare connector
+```
+
+The public origin must be listed in the Google OAuth client's
+Authorized JavaScript origins for the sign-in button to work.
