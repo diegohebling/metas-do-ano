@@ -46,7 +46,7 @@ export const api = {
     call<{ ok: boolean }>(`/api/goals/${id}`, { method: 'DELETE' }),
   addCheckin: (
     goalId: string,
-    data: { date: string; realized: number; spent: number; note?: string },
+    data: { date: string; spent: number },
   ) =>
     call(`/api/goals/${goalId}/checkins`, {
       method: 'POST',

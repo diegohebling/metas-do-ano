@@ -1,31 +1,33 @@
 # 🎯 Metas do Ano — Yearly Goals Tracker
 
 A yearly goals tracker built by [Diego Hebling](https://github.com/diegohebling).
-Set goals for the year (starting 2027), log weekly or monthly check-ins with
-how much was realized and how much was saved up toward the goal, and watch overall progress
-against how much of the year has already elapsed.
+Set goals for the year (starting 2027) — title, year, amount to save and
+currency — log check-ins with how much was saved up toward each goal, and
+watch overall progress against how much of the year has already elapsed.
+The target is always 100%: progress is simply saved / amount to save.
 
-Um acompanhador de metas anuais: defina metas para o ano (começando em 2027),
-registre check-ins semanais ou mensais com o realizado e o valor guardado, e acompanhe
-o progresso geral comparado ao ano já decorrido.
+Um acompanhador de metas anuais: defina metas para o ano (começando em 2027)
+— título, ano, valor a guardar e moeda —, registre check-ins com o valor
+guardado e acompanhe o progresso geral comparado ao ano já decorrido.
+O alvo é sempre 100%: progresso é guardado / valor a guardar.
 
 **Live:** https://metas-do-ano.hebling.workers.dev (Cloudflare Workers free tier, KV persistence, Google sign-in allowlist)
 
 ## Features / Funcionalidades
 
-- Goals with a target in **percent or real value**, amount to save up and currency
-- Weekly or monthly **check-ins**: realized amount + amount saved in the period
+- Goals are just **title, year, amount to save and currency**; target is always 100%
+- **Check-ins** with the amount saved in the period; progress updates immediately
 - Overall progress vs. elapsed year, with an on-pace / behind-pace indicator
 - Per-goal remaining amount, amount saved vs. amount still to save, and pace
-- Monthly chart: realized × saved
-- Search, category filter and sorting (progress, title, saved)
+- Monthly chart: saved per month (last 12 months)
+- Search and sorting (progress, title, saved)
 - **Currencies BRL / PLN / EUR / USD**: per-goal currency and a display-currency
   switcher with automatic conversion at the **daily NBP rate** (Polish central
   bank table A, Frankfurter/ECB backup), showing the quote, source and date;
   conversion is display-only, stored amounts keep their original currency
 - **Interface in Portuguese, English, Polish and Russian**, preference saved
-- **Edit an existing goal** (title, category, year, target, amount to save,
-  currency, cadence) without losing its check-ins
+- **Edit an existing goal** (title, year, amount to save, currency)
+  without losing its check-ins
 - **Secure Google sign-in** with an e-mail allowlist — the board stays locked
   for anyone else; sessions last 7 days
 - Visible technology section in the UI

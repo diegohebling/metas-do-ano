@@ -236,19 +236,25 @@ async function api(request, env, url) {
       : {};
 
   if (path === '/api/goals' && method === 'GET') {
+    // Simplified shape: title, year, amount to save, currency.
+    // Legacy KV records may still carry removed fields (category,
+    // target, unit, cadence, notes, realized); they are stripped on
+    // read, never deleted from storage.
     return json({
       goals: db.goals.map((g) => ({
-        ...g,
-        // Normalize legacy string values to numbers on read.
+        id: g.id,
+        title: g.title,
         year: num(g.year, 2027),
-        target: parseAmount(g.target) ?? 100,
         estimatedCost: parseAmount(g.estimatedCost) ?? 0,
+        currency: g.currency || 'PLN',
+        createdAt: g.createdAt,
         checkins: db.checkins
           .filter((c) => c.goalId === g.id)
           .sort((a, b) => a.date.localeCompare(b.date))
           .map((c) => ({
-            ...c,
-            realized: parseAmount(c.realized) ?? 0,
+            id: c.id,
+            goalId: c.goalId,
+            date: c.date,
             spent: parseAmount(c.spent) ?? 0,
           })),
       })),
@@ -257,26 +263,19 @@ async function api(request, env, url) {
 
   if (path === '/api/goals' && method === 'POST') {
     if (!body.title?.trim()) return json({ error: 'Title required' }, 400);
-    const target = body.target === undefined ? 100 : parseAmount(body.target);
     const estimatedCost =
       body.estimatedCost === undefined ? 0 : parseAmount(body.estimatedCost);
-    if (target === null || target <= 0 || estimatedCost === null) {
-      return json({ error: 'Valores inválidos: alvo > 0 e valor a guardar >= 0' }, 400);
+    if (estimatedCost === null || estimatedCost <= 0) {
+      return json({ error: 'Valor inválido: valor a guardar > 0' }, 400);
     }
     const goal = {
       id: crypto.randomUUID(),
       title: body.title.trim(),
-      category: body.category?.trim() || 'Geral',
       year: num(body.year, 2027),
-      target,
-      unit: body.unit === 'value' ? 'value' : 'percent',
-      unitLabel: body.unitLabel?.trim() || (body.unit === 'value' ? '' : '%'),
       estimatedCost,
       currency: ['BRL', 'PLN', 'EUR', 'USD'].includes(body.currency?.trim()?.toUpperCase())
         ? body.currency.trim().toUpperCase()
         : 'PLN',
-      cadence: body.cadence === 'weekly' ? 'weekly' : 'monthly',
-      notes: body.notes?.trim() || '',
       createdAt: new Date().toISOString(),
     };
     db.goals.push(goal);
@@ -288,25 +287,28 @@ async function api(request, env, url) {
   if (goalMatch && method === 'PUT') {
     const goal = db.goals.find((g) => g.id === goalMatch[1]);
     if (!goal) return json({ error: 'Goal not found' }, 404);
-    for (const k of ['title', 'category', 'unitLabel', 'currency', 'notes']) {
-      if (typeof body[k] === 'string') goal[k] = body[k].trim();
+    if (typeof body.title === 'string' && body.title.trim()) {
+      goal.title = body.title.trim();
     }
     if (body.year !== undefined) goal.year = num(body.year, goal.year);
-    for (const k of ['target', 'estimatedCost']) {
-      if (body[k] !== undefined) {
-        const parsed = parseAmount(body[k]);
-        if (parsed === null || (k === 'target' && parsed <= 0)) {
-          return json({ error: 'Valores inválidos: alvo > 0 e valor a guardar >= 0' }, 400);
-        }
-        goal[k] = parsed;
+    if (body.estimatedCost !== undefined) {
+      const parsed = parseAmount(body.estimatedCost);
+      if (parsed === null || parsed <= 0) {
+        return json({ error: 'Valor inválido: valor a guardar > 0' }, 400);
       }
+      goal.estimatedCost = parsed;
     }
-    if (body.unit === 'value' || body.unit === 'percent') goal.unit = body.unit;
-    if (body.cadence === 'weekly' || body.cadence === 'monthly') {
-      goal.cadence = body.cadence;
+    if (['BRL', 'PLN', 'EUR', 'USD'].includes(body.currency?.trim()?.toUpperCase())) {
+      goal.currency = body.currency.trim().toUpperCase();
     }
     await saveDb(env, db);
-    return json({ goal });
+    return json({
+      goal: {
+        id: goal.id, title: goal.title, year: num(goal.year, 2027),
+        estimatedCost: parseAmount(goal.estimatedCost) ?? 0,
+        currency: goal.currency || 'PLN', createdAt: goal.createdAt,
+      },
+    });
   }
   if (goalMatch && method === 'DELETE') {
     db.goals = db.goals.filter((g) => g.id !== goalMatch[1]);
@@ -319,18 +321,15 @@ async function api(request, env, url) {
   if (checkinMatch && method === 'POST') {
     const goal = db.goals.find((g) => g.id === checkinMatch[1]);
     if (!goal) return json({ error: 'Goal not found' }, 404);
-    const realized = body.realized === undefined ? 0 : parseAmount(body.realized);
     const spent = body.spent === undefined ? 0 : parseAmount(body.spent);
-    if (realized === null || spent === null) {
-      return json({ error: 'Valores inválidos: realizado e guardado >= 0' }, 400);
+    if (spent === null) {
+      return json({ error: 'Valor inválido: guardado >= 0' }, 400);
     }
     const checkin = {
       id: crypto.randomUUID(),
       goalId: goal.id,
       date: body.date || new Date().toISOString().slice(0, 10),
-      realized,
       spent,
-      note: body.note?.trim() || '',
     };
     db.checkins.push(checkin);
     await saveDb(env, db);

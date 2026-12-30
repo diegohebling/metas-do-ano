@@ -4,8 +4,6 @@ import {
   type Goal,
   monthlyBuckets,
   progressPct,
-  realizedTotal,
-  savedPct,
   spentTotal,
   yearElapsed,
 } from './types';
@@ -167,10 +165,10 @@ function GoogleLogin({ onLogin, t, lang, setLang }: { onLogin: (name: string) =>
 
 function MonthlyChart({ goals, t }: { goals: Goal[]; t: Strings }) {
   // Rolling last 12 months: a check-in made today always appears,
-  // even when saving in Dec 2026 for a 2027 goal. Both series are
-  // percentage points of the goal, so they share one scale.
+  // even when saving in Dec 2026 for a 2027 goal. The series is
+  // percentage points of each goal (guardado / valor a guardar).
   const months = useMemo(() => monthlyBuckets(goals), [goals]);
-  const max = Math.max(1, ...months.map((m) => Math.max(m.realizedPp, m.savedPp)));
+  const max = Math.max(1, ...months.map((m) => m.savedPp));
   const labels = t.months;
   return (
     <section className="card">
@@ -180,17 +178,16 @@ function MonthlyChart({ goals, t }: { goals: Goal[]; t: Strings }) {
           <div
             className="bar-col"
             key={`${m.year}-${m.month}`}
-            title={`${labels[m.month]}/${m.year}: ${t.realized} +${fmt(m.realizedPp)}%, ${t.saved} +${fmt(m.savedPp)}% (${fmt(m.savedMoney)})`}
+            title={`${labels[m.month]}/${m.year}: ${t.saved} +${fmt(m.savedPp)}% (${fmt(m.savedMoney)})`}
           >
             <div className="bars">
-              <div className="bar realized" style={{ height: `${(m.realizedPp / max) * 100}%` }} />
               <div className="bar spent" style={{ height: `${(m.savedPp / max) * 100}%` }} />
             </div>
             <span>{labels[m.month]}</span>
           </div>
         ))}
       </div>
-      <p className="legend"><i className="dot realized" /> {t.realized} <i className="dot spent" /> {t.saved}</p>
+      <p className="legend"><i className="dot spent" /> {t.saved}</p>
     </section>
   );
 }
@@ -199,27 +196,22 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
   goal: Goal; reload: () => Promise<void>; t: Strings;
   displayCurrency: CurrencyCode; rates: Rates | null;
 }) {
-  const [realized, setRealized] = useState<number | null>(null);
   const [spent, setSpent] = useState<number | null>(null);
-  const [valid, setValid] = useState({ realized: true, spent: true });
+  const [valid, setValid] = useState(true);
   const [inputReset, setInputReset] = useState(0);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(false);
   const [editForm, setEditForm] = useState({
-    title: goal.title, category: goal.category, year: goal.year,
-    target: goal.target as number | null, unit: goal.unit, unitLabel: goal.unitLabel,
+    title: goal.title, year: goal.year,
     estimatedCost: goal.estimatedCost as number | null,
     currency: isCurrency(goal.currency) ? goal.currency : 'PLN',
-    cadence: goal.cadence, notes: goal.notes,
   });
-  const [editValid, setEditValid] = useState({ target: true, estimatedCost: true });
+  const [editValid, setEditValid] = useState(true);
+  // Progress is always guardado / valor a guardar; target is 100%.
   const pct = progressPct(goal);
-  const done = realizedTotal(goal);
   const spentSum = spentTotal(goal);
-  const remaining = Math.max(0, goal.target - done);
   const elapsed = yearElapsed(goal.year) * 100;
   const pace = pct >= elapsed ? t.onPace : t.behind;
-  const budgetPct = savedPct(goal);
   const goalCurrency = isCurrency(goal.currency) ? goal.currency : 'PLN';
   // Display conversion only; stored amounts stay in goal.currency.
   const showMoney = (amount: number) => {
@@ -231,7 +223,7 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
   const converted = displayCurrency !== goalCurrency && rates !== null;
 
   const addCheckin = async () => {
-    if (!valid.realized || !valid.spent || (realized ?? 0) < 0 || (spent ?? 0) < 0) {
+    if (!valid || (spent ?? 0) < 0) {
       setError(t.invalidValues);
       return;
     }
@@ -239,27 +231,24 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
     try {
       await api.addCheckin(goal.id, {
         date: new Date().toISOString().slice(0, 10),
-        realized: realized ?? 0,
         spent: spent ?? 0,
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : t.checkinError);
       return;
     }
-    // Clear the inputs back to their natural empty state and remount
-    // them (key change) so no typed text can linger after a check-in.
-    setRealized(null);
+    // Clear the input back to its natural empty state and remount it
+    // (key change) so no typed text can linger after a check-in.
     setSpent(null);
-    setValid({ realized: true, spent: true });
+    setValid(true);
     setInputReset((n) => n + 1);
     // Reload before finishing so bar, % and chart update right away.
     await reload();
   };
 
   const saveEdit = async () => {
-    if (!editForm.title.trim() || !editValid.target || !editValid.estimatedCost ||
-        editForm.target === null || editForm.target <= 0 ||
-        (editForm.estimatedCost ?? 0) < 0 ||
+    if (!editForm.title.trim() || !editValid ||
+        editForm.estimatedCost === null || editForm.estimatedCost <= 0 ||
         !Number.isInteger(editForm.year) || editForm.year < 2000 || editForm.year > 2100) {
       setError(t.checkValues);
       return;
@@ -268,10 +257,11 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
     try {
       // PUT updates fields in place; check-ins are kept untouched.
       await api.updateGoal(goal.id, {
-        ...editForm,
-        target: editForm.target,
-        estimatedCost: editForm.estimatedCost ?? 0,
-      } as Partial<Goal>);
+        title: editForm.title,
+        year: editForm.year,
+        estimatedCost: editForm.estimatedCost,
+        currency: editForm.currency,
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : t.checkinError);
       return;
@@ -285,9 +275,7 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
       <header>
         <div>
           <h3>{goal.title}</h3>
-          <small>
-            {goal.category} · {goal.year} · {goal.cadence === 'weekly' ? t.checkinWeekly : t.checkinMonthly}
-          </small>
+          <small>{goal.year}</small>
         </div>
         <strong className="pct">{fmt(pct)}%</strong>
       </header>
@@ -298,45 +286,25 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
       </div>
 
       <ul className="stats">
-        {(goal.estimatedCost <= 0 || done > 0) && (
-          <>
-            <li>{t.realizedLabel}: <b>{fmt(done)} / {fmt(goal.target)} {goal.unitLabel}</b></li>
-            <li>{t.remaining}: <b>{fmt(remaining)} {goal.unitLabel}</b></li>
-          </>
-        )}
         <li>{t.pace}: <b>{pace}</b> ({t.yearElapsed} {fmt(elapsed)}%)</li>
         <li>
           {t.savedLabel}:{' '}
           <b>{showMoney(spentSum)} / {showMoney(goal.estimatedCost)}</b>{' '}
-          ({fmt(budgetPct)}% {t.ofGoal})
+          ({fmt(pct)}% {t.ofGoal})
           {converted && (
             <small> · {t.original}: {formatMoneyWithCurrency(spentSum, goal.currency)} / {formatMoneyWithCurrency(goal.estimatedCost, goal.currency)}</small>
           )}
         </li>
-        {goal.estimatedCost > 0 && (
-          <li>
-            {t.stillToSave}:{' '}
-            <b>{showMoney(Math.max(0, goal.estimatedCost - spentSum))}</b>
-            {converted && (
-              <small> · {t.original}: {formatMoneyWithCurrency(Math.max(0, goal.estimatedCost - spentSum), goal.currency)}</small>
-            )}
-          </li>
-        )}
+        <li>
+          {t.stillToSave}:{' '}
+          <b>{showMoney(Math.max(0, goal.estimatedCost - spentSum))}</b>
+          {converted && (
+            <small> · {t.original}: {formatMoneyWithCurrency(Math.max(0, goal.estimatedCost - spentSum), goal.currency)}</small>
+          )}
+        </li>
       </ul>
-      {goal.notes && <p className="notes">{goal.notes}</p>}
 
       <div className="checkin">
-        <AmountInput
-          key={`realized-${inputReset}`}
-          value={realized}
-          placeholder={t.realizedLabel}
-          suffix={goal.unitLabel || undefined}
-          ariaLabel={`${t.realizedLabel} (${goal.unitLabel || ''})`}
-          onChange={(v, ok) => {
-            setRealized(v);
-            setValid((s) => ({ ...s, realized: ok }));
-          }}
-        />
         <AmountInput
           key={`spent-${inputReset}`}
           value={spent}
@@ -346,10 +314,10 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
           ariaLabel={`${t.savedLabel} (${goal.currency})`}
           onChange={(v, ok) => {
             setSpent(v);
-            setValid((s) => ({ ...s, spent: ok }));
+            setValid(ok);
           }}
         />
-        <button onClick={addCheckin} disabled={!valid.realized || !valid.spent}>
+        <button onClick={addCheckin} disabled={!valid}>
           {t.checkin}
         </button>
         <button onClick={() => setEditing((v) => !v)}>{t.edit}</button>
@@ -371,44 +339,20 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
         <div className="edit-goal">
           <input required placeholder={t.goalTitle} value={editForm.title}
             onChange={(e) => setEditForm({ ...editForm, title: e.target.value })} />
-          <input placeholder={t.category} value={editForm.category}
-            onChange={(e) => setEditForm({ ...editForm, category: e.target.value })} />
           <label>{t.year} <input type="text" inputMode="numeric" pattern="[0-9]*"
             value={editForm.year || ''}
             onChange={(e) => setEditForm({ ...editForm, year: Number(e.target.value.replace(/\D/g, '').slice(0, 4)) || 0 })} /></label>
-          <label>{t.target}
-            <AmountInput value={editForm.target} money={editForm.unit === 'value'}
-              suffix={editForm.unit === 'percent' ? '%' : editForm.unitLabel || undefined}
-              ariaLabel={t.target}
-              onChange={(v, ok) => { setEditForm((f) => ({ ...f, target: v })); setEditValid((x) => ({ ...x, target: ok })); }} />
-          </label>
-          <label>{t.type}
-            <select value={editForm.unit} onChange={(e) => setEditForm({ ...editForm, unit: e.target.value as Goal['unit'] })}>
-              <option value="percent">{t.percentType}</option>
-              <option value="value">{t.valueType}</option>
-            </select>
-          </label>
-          <label>{t.unit} <input value={editForm.unitLabel}
-            onChange={(e) => setEditForm({ ...editForm, unitLabel: e.target.value })} /></label>
           <label>{t.amountToSave}
             <AmountInput value={editForm.estimatedCost} money placeholder="0,00"
               suffix={editForm.currency} ariaLabel={t.amountToSave}
-              onChange={(v, ok) => { setEditForm((f) => ({ ...f, estimatedCost: v })); setEditValid((x) => ({ ...x, estimatedCost: ok })); }} />
+              onChange={(v, ok) => { setEditForm((f) => ({ ...f, estimatedCost: v })); setEditValid(ok); }} />
           </label>
           <label>{t.currency}
             <select value={editForm.currency} onChange={(e) => setEditForm({ ...editForm, currency: e.target.value as CurrencyCode })}>
               {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
             </select>
           </label>
-          <label>{t.checkinCadence}
-            <select value={editForm.cadence} onChange={(e) => setEditForm({ ...editForm, cadence: e.target.value as Goal['cadence'] })}>
-              <option value="monthly">{t.monthly}</option>
-              <option value="weekly">{t.weekly}</option>
-            </select>
-          </label>
-          <input placeholder={t.notes} value={editForm.notes}
-            onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })} />
-          <button onClick={saveEdit} disabled={!editValid.target || !editValid.estimatedCost}>{t.save}</button>
+          <button onClick={saveEdit} disabled={!editValid}>{t.save}</button>
           <button onClick={() => setEditing(false)}>{t.cancel}</button>
         </div>
       )}
@@ -417,8 +361,7 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
         <ul className="history">
           {[...goal.checkins].reverse().slice(0, 5).map((c) => (
             <li key={c.id}>
-              {c.date}: +{fmt(c.realized)} {goal.unitLabel}, +
-              {showMoney(c.spent)} {t.saved}
+              {c.date}: +{showMoney(c.spent)} {t.saved}
               {converted && <small> ({formatMoneyWithCurrency(c.spent, goal.currency)})</small>}
               <button
                 className="link"
@@ -439,16 +382,11 @@ function GoalCard({ goal, reload, t, displayCurrency, rates }: {
 
 function NewGoal({ reload, t }: { reload: () => void; t: Strings }) {
   const [form, setForm] = useState<{
-    title: string; category: string; year: number; target: number | null;
-    unit: string; unitLabel: string; estimatedCost: number | null;
-    currency: string; cadence: string; notes: string;
-  }>({
-    title: '', category: '', year: 2027, target: 100, unit: 'percent',
-    unitLabel: '%', estimatedCost: null, currency: 'PLN', cadence: 'monthly', notes: '',
-  });
+    title: string; year: number; estimatedCost: number | null; currency: string;
+  }>({ title: '', year: 2027, estimatedCost: null, currency: 'PLN' });
   const set = (k: string, v: string | number | null) =>
     setForm((f) => ({ ...f, [k]: v }));
-  const [valid, setValid] = useState({ target: true, estimatedCost: true });
+  const [valid, setValid] = useState(true);
   const [error, setError] = useState('');
 
   return (
@@ -457,11 +395,9 @@ function NewGoal({ reload, t }: { reload: () => void; t: Strings }) {
       onSubmit={async (e) => {
         e.preventDefault();
         if (
-          !valid.target ||
-          !valid.estimatedCost ||
-          form.target === null ||
-          form.target <= 0 ||
-          (form.estimatedCost ?? 0) < 0 ||
+          !valid ||
+          form.estimatedCost === null ||
+          form.estimatedCost <= 0 ||
           !Number.isInteger(form.year) ||
           form.year < 2000 ||
           form.year > 2100
@@ -471,48 +407,23 @@ function NewGoal({ reload, t }: { reload: () => void; t: Strings }) {
         }
         setError('');
         await api.createGoal({
-          ...form,
-          target: form.target,
-          estimatedCost: form.estimatedCost ?? 0,
-        } as Partial<Goal>);
-        setForm({
-          title: '', category: '', year: form.year, target: 100, unit: 'percent',
-          unitLabel: '%', estimatedCost: null, currency: form.currency,
-          cadence: 'monthly', notes: '',
+          title: form.title,
+          year: form.year,
+          estimatedCost: form.estimatedCost,
+          currency: form.currency,
         });
+        setForm({ title: '', year: form.year, estimatedCost: null, currency: form.currency });
         reload();
       }}
     >
       <h2>{t.newGoal}</h2>
       <input required placeholder={t.goalTitle} value={form.title}
         onChange={(e) => set('title', e.target.value)} />
-      <input placeholder={t.category} value={form.category}
-        onChange={(e) => set('category', e.target.value)} />
       <label>{t.year} <input type="text" inputMode="numeric" pattern="[0-9]*"
         value={form.year || ''}
         onChange={(e) =>
           set('year', Number(e.target.value.replace(/\D/g, '').slice(0, 4)) || 0)
         } /></label>
-      <label>{t.target}
-        <AmountInput
-          value={form.target}
-          money={form.unit === 'value'}
-          suffix={form.unit === 'percent' ? '%' : form.unitLabel || undefined}
-          ariaLabel={t.target}
-          onChange={(v, ok) => {
-            set('target', v);
-            setValid((s) => ({ ...s, target: ok }));
-          }}
-        />
-      </label>
-      <label>{t.type}
-        <select value={form.unit} onChange={(e) => set('unit', e.target.value)}>
-          <option value="percent">{t.percentType}</option>
-          <option value="value">{t.valueType}</option>
-        </select>
-      </label>
-      <label>{t.unit} <input value={form.unitLabel}
-        onChange={(e) => set('unitLabel', e.target.value)} /></label>
       <label>{t.amountToSave}
         <AmountInput
           value={form.estimatedCost}
@@ -522,7 +433,7 @@ function NewGoal({ reload, t }: { reload: () => void; t: Strings }) {
           ariaLabel={t.amountToSave}
           onChange={(v, ok) => {
             set('estimatedCost', v);
-            setValid((s) => ({ ...s, estimatedCost: ok }));
+            setValid(ok);
           }}
         />
       </label>
@@ -531,16 +442,8 @@ function NewGoal({ reload, t }: { reload: () => void; t: Strings }) {
           {CURRENCIES.map((c) => <option key={c.code} value={c.code}>{c.label}</option>)}
         </select>
       </label>
-      <label>{t.checkinCadence}
-        <select value={form.cadence} onChange={(e) => set('cadence', e.target.value)}>
-          <option value="monthly">{t.monthly}</option>
-          <option value="weekly">{t.weekly}</option>
-        </select>
-      </label>
-      <input placeholder={t.notes} value={form.notes}
-        onChange={(e) => set('notes', e.target.value)} />
       {error && <p className="error">{error}</p>}
-      <button type="submit" disabled={!valid.target || !valid.estimatedCost}>
+      <button type="submit" disabled={!valid}>
         {t.addGoal}
       </button>
     </form>
@@ -551,7 +454,6 @@ export default function App() {
   const [user, setUser] = useState<string | null>(getToken() ? 'sessão ativa' : null);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [search, setSearch] = useState('');
-  const [category, setCategory] = useState('todas');
   const [sort, setSort] = useState('progress');
   const [lang, setLangState] = useState<Lang>(() => {
     const saved = localStorage.getItem('metas-lang');
@@ -592,15 +494,9 @@ export default function App() {
     if (user) reload();
   }, [user, reload]);
 
-  const categories = useMemo(
-    () => ['todas', ...new Set(goals.map((g) => g.category))],
-    [goals],
-  );
   const visible = useMemo(() => {
-    const list = goals.filter(
-      (g) =>
-        (category === 'todas' || g.category === category) &&
-        g.title.toLowerCase().includes(search.toLowerCase()),
+    const list = goals.filter((g) =>
+      g.title.toLowerCase().includes(search.toLowerCase()),
     );
     return list.sort((a, b) =>
       sort === 'title'
@@ -609,7 +505,7 @@ export default function App() {
           ? spentTotal(b) - spentTotal(a)
           : progressPct(b) - progressPct(a),
     );
-  }, [goals, search, category, sort]);
+  }, [goals, search, sort]);
 
   if (!user) return <GoogleLogin onLogin={setUser} t={t} lang={lang} setLang={setLang} />;
 
@@ -677,11 +573,6 @@ export default function App() {
       <div className="toolbar">
         <input placeholder={t.search} value={search}
           onChange={(e) => setSearch(e.target.value)} />
-        <select value={category} onChange={(e) => setCategory(e.target.value)}>
-          {categories.map((c) => (
-            <option key={c} value={c}>{c === 'todas' ? t.allCategories : c}</option>
-          ))}
-        </select>
         <select value={sort} onChange={(e) => setSort(e.target.value)}>
           <option value="progress">{t.sortProgress}</option>
           <option value="title">{t.sortTitle}</option>
