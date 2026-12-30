@@ -95,10 +95,10 @@ function MonthlyChart({ goals, year }: { goals: Goal[]; year: number }) {
   const labels = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
   return (
     <section className="card">
-      <h2>Realizado × gasto por mês ({year})</h2>
+      <h2>Realizado × guardado por mês ({year})</h2>
       <div className="chart">
         {months.map((m, i) => (
-          <div className="bar-col" key={i} title={`${labels[i]}: realizado ${fmt(m.realized)}, gasto ${fmt(m.spent)}`}>
+          <div className="bar-col" key={i} title={`${labels[i]}: realizado ${fmt(m.realized)}, guardado ${fmt(m.spent)}`}>
             <div className="bars">
               <div className="bar realized" style={{ height: `${(m.realized / max) * 100}%` }} />
               <div className="bar spent" style={{ height: `${(m.spent / max) * 100}%` }} />
@@ -107,7 +107,7 @@ function MonthlyChart({ goals, year }: { goals: Goal[]; year: number }) {
           </div>
         ))}
       </div>
-      <p className="legend"><i className="dot realized" /> realizado <i className="dot spent" /> gasto</p>
+      <p className="legend"><i className="dot realized" /> realizado <i className="dot spent" /> guardado</p>
     </section>
   );
 }
@@ -157,9 +157,12 @@ function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
         <li>Falta: <b>{fmt(remaining)} {goal.unitLabel}</b></li>
         <li>Ritmo: <b>{pace}</b> (ano decorrido {fmt(elapsed)}%)</li>
         <li>
-          Orçamento: <b>{fmt(spentSum)} / {fmt(goal.estimatedCost)} {goal.currency}</b>{' '}
-          ({fmt(budgetPct)}% gasto)
+          Guardado: <b>{fmt(spentSum)} / {fmt(goal.estimatedCost)} {goal.currency}</b>{' '}
+          ({fmt(budgetPct)}% da meta)
         </li>
+        {goal.estimatedCost > 0 && (
+          <li>Falta guardar: <b>{fmt(Math.max(0, goal.estimatedCost - spentSum))} {goal.currency}</b></li>
+        )}
       </ul>
       {goal.notes && <p className="notes">{goal.notes}</p>}
 
@@ -169,7 +172,7 @@ function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
           value={realized} onChange={(e) => setRealized(e.target.value)}
         />
         <input
-          type="number" placeholder={`Gasto (${goal.currency})`}
+          type="number" placeholder={`Guardado (${goal.currency})`}
           value={spent} onChange={(e) => setSpent(e.target.value)}
         />
         <button onClick={addCheckin}>Check-in</button>
@@ -190,7 +193,7 @@ function GoalCard({ goal, reload }: { goal: Goal; reload: () => void }) {
         <ul className="history">
           {[...goal.checkins].reverse().slice(0, 5).map((c) => (
             <li key={c.id}>
-              {c.date}: +{fmt(c.realized)} {goal.unitLabel}, gasto {fmt(c.spent)} {goal.currency}
+              {c.date}: +{fmt(c.realized)} {goal.unitLabel}, +{fmt(c.spent)} {goal.currency} guardado
               <button
                 className="link"
                 onClick={async () => {
@@ -242,7 +245,7 @@ function NewGoal({ reload }: { reload: () => void }) {
       </label>
       <label>Unidade <input value={form.unitLabel}
         onChange={(e) => set('unitLabel', e.target.value)} /></label>
-      <label>Custo estimado <input type="number" value={form.estimatedCost}
+      <label>Valor a guardar <input type="number" value={form.estimatedCost}
         onChange={(e) => set('estimatedCost', Number(e.target.value))} /></label>
       <label>Moeda <input value={form.currency}
         onChange={(e) => set('currency', e.target.value)} /></label>
@@ -358,7 +361,7 @@ export default function App() {
         <select value={sort} onChange={(e) => setSort(e.target.value)}>
           <option value="progress">Ordenar: progresso</option>
           <option value="title">Ordenar: título</option>
-          <option value="spent">Ordenar: gasto</option>
+          <option value="spent">Ordenar: guardado</option>
         </select>
       </div>
 
